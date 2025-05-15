@@ -1,12 +1,13 @@
 package main
 
 import (
-  "container/heap"
-  "fmt"
-  "log"
-  "os"
-  "path/filepath"
-  "strings"
+	"container/heap"
+	"fmt"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
 )
 
 func findFastestRoute(inputRequiredStations []StationID) {
@@ -84,10 +85,12 @@ func findFastestRoute(inputRequiredStations []StationID) {
   }
 
   processed := 0
+  pops := 0
   log.Println("Starting A* time-dependent search...")
   for pq.Len() > 0 {
     cur := heap.Pop(&pq).(*State)
     processed++
+    pops++
     if processed%10000 == 0 {
       log.Printf("Processed %d states. PQ size: %d. Best: %s",
         processed, pq.Len(), FormatDurationHHMM(bestOverallDuration))
@@ -174,6 +177,15 @@ func findFastestRoute(inputRequiredStations []StationID) {
       ns.Heuristic = calculateHeuristic(ns.CurrentStationIdx, ns.VisitedMask)
       heap.Push(&pq, ns)
     }
+
+    if useBeam && pops%pruneEveryPops == 0 && pq.Len() > pruneThreshold {
+      trimmed := make(PriorityQueue, 0, maxBeamWidth)
+      for i := 0; i < maxBeamWidth && pq.Len() > 0; i++ {
+        trimmed = append(trimmed, heap.Pop(&pq).(*State))
+      }
+      pq = trimmed
+      heap.Init(&pq)
+    }
   }
 
   // print result
@@ -238,5 +250,7 @@ func main() {
     log.Fatalf("read req %s: %v", reqFile, err)
   }
   log.Printf("Required: %v", req)
+  var startTime = time.Now()
   findFastestRoute(req)
+  log.Printf("Time: %s", time.Since(startTime))
 }
