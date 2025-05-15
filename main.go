@@ -1,296 +1,242 @@
 package main
 
 import (
-	"container/heap"
-	"fmt"
-	"log"
-	"os"
-	"path/filepath"
-	"strings"
+  "container/heap"
+  "fmt"
+  "log"
+  "os"
+  "path/filepath"
+  "strings"
 )
 
 func findFastestRoute(inputRequiredStations []StationID) {
-    if len(inputRequiredStations) == 0 {
-        fmt.Println("No required stations specified.")
-        return
+  if len(inputRequiredStations) == 0 {
+    fmt.Println("No required stations specified.")
+    return
+  }
+
+  // Build the simplified graph
+  simplifiedGraph := buildSimplifiedGraph(inputRequiredStations)
+
+  // Precompute the heuristic distances for A*
+  minTravelTimes = precomputeMinTravelTimes(
+    simplifiedGraph.CriticalStations,
+    simplifiedGraph.Edges,
+  )
+
+  // Build target mask & requiredStationIndices
+  tempReq := make(map[StationID]struct{})
+  for _, s := range inputRequiredStations {
+    tempReq[s] = struct{}{}
+  }
+  requiredStationIndices = make(map[int]struct{})
+  targetVisitedMask = 0
+  for i, name := range allStationNames {
+    if _, ok := tempReq[name]; ok {
+      targetVisitedMask |= (1 << uint(i))
+      requiredStationIndices[i] = struct{}{}
+    }
+  }
+
+  // Init PQ & memo
+  pq := make(PriorityQueue, 0)
+  heap.Init(&pq)
+  memo := make(map[MemoKey]MemoValue)
+
+  bestOverallDuration := AbsTime(1<<31 - 1)
+  var bestOverallPath []PathSegment
+
+  // Seed initial states from every edge
+  for _, edge := range simplifiedGraph.Edges {
+    fromIdx, okF := stationNameToIndex[edge.FromStation]
+    toIdx, okT := stationNameToIndex[edge.ToStation]
+    if !okF || !okT {
+      continue
+    }
+    mask := uint64(0)
+    if _, ok := requiredStationIndices[fromIdx]; ok {
+      mask |= (1 << uint(fromIdx))
+    }
+    if _, ok := requiredStationIndices[toIdx]; ok {
+      mask |= (1 << uint(toIdx))
+    }
+    path := []PathSegment{
+      {IsStart: true,
+        FromStation: edge.FromStation,
+        DepartTime:  edge.DepartureTime,
+        ArriveTime:  edge.DepartureTime},
+      {FromStation: edge.FromStation,
+        ToStation:   edge.ToStation,
+        LineAbbr:    edge.LineAbbr,
+        DepartTime:  edge.DepartureTime,
+        ArriveTime:  edge.ArrivalTime},
+    }
+    st := &State{
+      CurrentTime:       edge.ArrivalTime,
+      CurrentStationIdx: toIdx,
+      VisitedMask:       mask,
+      JourneyStartTime:  edge.DepartureTime,
+      Path:              path,
+    }
+    // A*: assign heuristic
+    st.Heuristic = calculateHeuristic(st.CurrentStationIdx, st.VisitedMask)
+    heap.Push(&pq, st)
+  }
+
+  processed := 0
+  log.Println("Starting A* time-dependent search...")
+  for pq.Len() > 0 {
+    cur := heap.Pop(&pq).(*State)
+    processed++
+    if processed%10000 == 0 {
+      log.Printf("Processed %d states. PQ size: %d. Best: %s",
+        processed, pq.Len(), FormatDurationHHMM(bestOverallDuration))
     }
 
-    // Build the simplified graph
-    simplifiedGraph := buildSimplifiedGraph(inputRequiredStations)
-    
-    // Set up the required stations mask
-    tempRequiredStationsMap := make(map[StationID]struct{})
-    for _, s := range inputRequiredStations {
-        tempRequiredStationsMap[s] = struct{}{}
+    g := cur.CurrentTime - cur.JourneyStartTime
+    // prune by best
+    if bestOverallDuration < AbsTime(1<<31-1) && g >= bestOverallDuration {
+      continue
     }
 
-    requiredStationIndices = make(map[int]struct{})
-    targetVisitedMask = 0
-    foundRequiredCount := 0
-    for i, name := range allStationNames {
-        if _, ok := tempRequiredStationsMap[name]; ok {
-            targetVisitedMask |= (uint64(1) << uint(i))
-            requiredStationIndices[i] = struct{}{}
-            foundRequiredCount++
-        }
+    // time-bucket for memo
+    tb := int(cur.CurrentTime%(24*60)) / 10
+    key := MemoKey{
+      StationIdx:  cur.CurrentStationIdx,
+      VisitedMask: cur.VisitedMask,
+      TimeRange:   tb,
+    }
+    if mv, ok := memo[key]; ok {
+      if g >= mv.MinDurationSoFar {
+        continue
+      }
+    }
+    memo[key] = MemoValue{MinDurationSoFar: g, CurrentTimeAtMinDuration: cur.CurrentTime}
+
+    // goal?
+    if cur.VisitedMask == targetVisitedMask {
+      if g < bestOverallDuration {
+        bestOverallDuration = g
+        bestOverallPath = cur.Path
+        log.Printf("New best! %s (%d segments)",
+          FormatDurationHHMM(g), len(cur.Path)-1)
+      }
+      continue
     }
 
-    // Initialize priority queue and memoization table
-    pq := make(PriorityQueue, 0)
-    heap.Init(&pq)
-    
-    // Change to track more info in memo table
-    memo := make(map[MemoKey]MemoValue)
-
-    bestOverallDuration := AbsTime(1<<31 - 1)
-    var bestOverallPath []PathSegment
-
-    // Start the search from each simplified edge
+    // expand neighbors
+    curID := allStationNames[cur.CurrentStationIdx]
+    now := cur.CurrentTime
     for _, edge := range simplifiedGraph.Edges {
-        fromStationIdx, okFrom := stationNameToIndex[edge.FromStation]
-        toStationIdx, okTo := stationNameToIndex[edge.ToStation]
-        if !okFrom || !okTo { continue }
-
-        initialVisitedMask := uint64(0)
-        if _, ok := requiredStationIndices[fromStationIdx]; ok { 
-            initialVisitedMask |= (uint64(1) << uint(fromStationIdx)) 
+      if edge.FromStation != curID || edge.DepartureTime < now {
+        continue
+      }
+      // max wait 60m unless next is required
+      if edge.DepartureTime > now+60 {
+        ni := stationNameToIndex[edge.ToStation]
+        if _, req := requiredStationIndices[ni]; !req {
+          continue
         }
-        if _, ok := requiredStationIndices[toStationIdx]; ok { 
-            initialVisitedMask |= (uint64(1) << uint(toStationIdx)) 
-        }
-
-        path := []PathSegment{
-            {IsStart: true, FromStation: edge.FromStation, DepartTime: edge.DepartureTime, ArriveTime: edge.DepartureTime},
-            {FromStation: edge.FromStation, ToStation: edge.ToStation, LineAbbr: edge.LineAbbr, 
-             DepartTime: edge.DepartureTime, ArriveTime: edge.ArrivalTime},
-        }
-        
-        initialState := &State{
-            CurrentTime:       edge.ArrivalTime,
-            CurrentStationIdx: toStationIdx,
-            VisitedMask:       initialVisitedMask,
-            JourneyStartTime:  edge.DepartureTime,
-            Path:              path,
-        }
-        heap.Push(&pq, initialState)
+      }
+      ni := stationNameToIndex[edge.ToStation]
+      newMask := cur.VisitedMask
+      if _, req := requiredStationIndices[ni]; req {
+        newMask |= (1 << uint(ni))
+      }
+      newG := edge.ArrivalTime - cur.JourneyStartTime
+      if bestOverallDuration < AbsTime(1<<31-1) && newG >= bestOverallDuration {
+        continue
+      }
+      // memo for child
+      tb2 := int(edge.ArrivalTime%(24*60)) / 10
+      key2 := MemoKey{StationIdx: ni, VisitedMask: newMask, TimeRange: tb2}
+      if mv, ok := memo[key2]; ok && newG >= mv.MinDurationSoFar {
+        continue
+      }
+      // build path
+      np := make([]PathSegment, len(cur.Path))
+      copy(np, cur.Path)
+      np = append(np, PathSegment{
+        FromStation: curID,
+        ToStation:   edge.ToStation,
+        LineAbbr:    edge.LineAbbr,
+        DepartTime:  edge.DepartureTime,
+        ArriveTime:  edge.ArrivalTime,
+      })
+      // push new state
+      ns := &State{
+        CurrentTime:       edge.ArrivalTime,
+        CurrentStationIdx: ni,
+        VisitedMask:       newMask,
+        JourneyStartTime:  cur.JourneyStartTime,
+        Path:              np,
+      }
+      ns.Heuristic = calculateHeuristic(ns.CurrentStationIdx, ns.VisitedMask)
+      heap.Push(&pq, ns)
     }
+  }
 
-    processedStates := 0
-    log.Println("Starting optimized time-dependent search algorithm...")
-
-    // Main Dijkstra loop
-    for pq.Len() > 0 {
-        currentState := heap.Pop(&pq).(*State)
-        processedStates++
-
-        if processedStates%10000 == 0 {
-            log.Printf("Processed %d states. PQ size: %d. Best duration so far: %s", 
-                       processedStates, pq.Len(), FormatDurationHHMM(bestOverallDuration))
-        }
-
-        // Calculate duration of current path
-        currentPathDuration := currentState.CurrentTime - currentState.JourneyStartTime
-        
-        // Check if this path is already too long
-        if currentPathDuration >= bestOverallDuration && bestOverallDuration != AbsTime(1<<31-1) {
-            continue
-        }
-        
-        // Create time-specific key for memo - divide the day into 10-minute buckets
-        // This accounts for time-dependent service patterns
-        timeOfDayBucket := int(currentState.CurrentTime % (24*60)) / 10
-        
-        // Memoization with time awareness
-        key := MemoKey{
-            StationIdx:  currentState.CurrentStationIdx,
-            VisitedMask: currentState.VisitedMask,
-            TimeRange:   timeOfDayBucket,
-        }
-        
-        if val, ok := memo[key]; ok {
-            if currentPathDuration >= val.MinDurationSoFar { 
-                continue
-            }
-        }
-        memo[key] = MemoValue{MinDurationSoFar: currentPathDuration, CurrentTimeAtMinDuration: currentState.CurrentTime}
-
-        // Check if we've visited all required stations
-        if currentState.VisitedMask == targetVisitedMask {
-            if currentPathDuration < bestOverallDuration {
-                bestOverallDuration = currentPathDuration
-                bestOverallPath = currentState.Path
-                log.Printf("New best solution! Duration: %s, End: %s, Start: %s, Segments: %d",
-                    FormatDurationHHMM(currentPathDuration), 
-                    currentState.CurrentTime.FormatHHMM(), 
-                    currentState.JourneyStartTime.FormatHHMM(), 
-                    len(currentState.Path)-1)
-            } else if currentPathDuration == bestOverallDuration {
-                // Tie-breaking: prefer fewer segments if same duration
-                if len(currentState.Path) < len(bestOverallPath) {
-                    bestOverallPath = currentState.Path
-                    log.Printf("New best solution (same duration, fewer segments)! Segments: %d", len(currentState.Path)-1)
-                }
-            }
-            continue
-        }
-
-        // Explore next possible edges
-        currentStationID := allStationNames[currentState.CurrentStationIdx]
-        currentTimeAtStation := currentState.CurrentTime
-
-        // Find all outgoing edges from current station in simplified graph
-        for _, edge := range simplifiedGraph.Edges {
-            if edge.FromStation == currentStationID && edge.DepartureTime >= currentTimeAtStation {
-                // Don't take edges that start way too late in the future
-                // This prevents waiting hours at a station
-                if edge.DepartureTime > currentTimeAtStation + 60 { // Max wait: 60 minutes
-                    // But we should allow exceptions if it's a required line/connection
-                    if nextStationIdx, exists := stationNameToIndex[edge.ToStation]; exists {
-                        if _, isRequired := requiredStationIndices[nextStationIdx]; !isRequired {
-                            continue
-                        }
-                    }
-                }
-                
-                nextStationIdx := stationNameToIndex[edge.ToStation]
-
-                // Update visited mask
-                newVisitedMask := currentState.VisitedMask
-                if _, ok := requiredStationIndices[nextStationIdx]; ok {
-                    newVisitedMask |= (1 << nextStationIdx)
-                }
-
-                // Check if adding this edge would exceed our best duration
-                durationIfTaken := edge.ArrivalTime - currentState.JourneyStartTime
-                if durationIfTaken >= bestOverallDuration && bestOverallDuration != AbsTime(1<<31-1) {
-                    continue
-                }
-
-                // Calculate the new time bucket for this next state
-                nextTimeOfDayBucket := int(edge.ArrivalTime % (24*60)) / 10
-                
-                // Check memoization for next state with time-dependent context
-                nextKey := MemoKey{
-                    StationIdx:  nextStationIdx,
-                    VisitedMask: newVisitedMask,
-                    TimeRange:   nextTimeOfDayBucket,
-                }
-                
-                val, exists := memo[nextKey]
-                if !exists || durationIfTaken < val.MinDurationSoFar {
-                    // Create new path
-                    newPath := make([]PathSegment, len(currentState.Path))
-                    copy(newPath, currentState.Path)
-                    newPath = append(newPath, PathSegment{
-                        FromStation: currentStationID,
-                        ToStation: edge.ToStation,
-                        LineAbbr: edge.LineAbbr,
-                        DepartTime: edge.DepartureTime,
-                        ArriveTime: edge.ArrivalTime,
-                    })
-                    
-                    // Create and add new state
-                    heap.Push(&pq, &State{
-                        CurrentTime:       edge.ArrivalTime,
-                        CurrentStationIdx: nextStationIdx,
-                        VisitedMask:       newVisitedMask,
-                        JourneyStartTime:  currentState.JourneyStartTime,
-                        Path:              newPath,
-                    })
-                }
-            }
-        }
+  // print result
+  if bestOverallPath == nil {
+    fmt.Println("No route found.")
+    return
+  }
+  start := bestOverallPath[0].DepartTime
+  end := bestOverallPath[len(bestOverallPath)-1].ArriveTime
+  fmt.Printf("Total time: %s\n", FormatDurationHHMM(end-start))
+  fmt.Println("(Times in h:mm)")
+  for i, seg := range bestOverallPath {
+    switch {
+    case seg.IsStart:
+      fmt.Printf("%s; %s\n", seg.DepartTime.FormatHHMM(), seg.FromStation)
+    default:
+      fmt.Printf("%s > %s; %s > %s (%s)\n",
+        seg.DepartTime.FormatHHMM(),
+        seg.ArriveTime.FormatHHMM(),
+        seg.FromStation, seg.ToStation, seg.LineAbbr)
     }
-
-    // Output the best path found
-    if bestOverallPath != nil {
-        finalPath := make([]PathSegment, len(bestOverallPath))
-        copy(finalPath, bestOverallPath)
-        journeyActualStartTime := finalPath[0].DepartTime
-        journeyActualEndTime := finalPath[len(finalPath)-1].ArriveTime
-        finalDuration := journeyActualEndTime - journeyActualStartTime
-
-        finalPath = append(finalPath, PathSegment{
-            IsEnd: true, 
-            FromStation: finalPath[len(finalPath)-1].ToStation,
-            ArriveTime: journeyActualEndTime, 
-            DepartTime: journeyActualEndTime,
-        })
-
-        fmt.Printf("Total time: %s\n", FormatDurationHHMM(finalDuration))
-        fmt.Println("(Note: Times below are in h:mm format)")
-        for _, segment := range finalPath {
-            if segment.IsStart {
-                fmt.Printf("%s; %s\n", segment.DepartTime.FormatHHMM(), segment.FromStation)
-            } else if segment.IsEnd {
-                fmt.Printf("%s; %s\n", segment.ArriveTime.FormatHHMM(), segment.FromStation)
-            } else {
-                fmt.Printf("%s > %s; %s > %s (%s)\n",
-                    segment.DepartTime.FormatHHMM(), segment.ArriveTime.FormatHHMM(),
-                    segment.FromStation, segment.ToStation, segment.LineAbbr)
-            }
-        }
-    } else {
-        fmt.Println("No route found to visit all required stations.")
+    if i == len(bestOverallPath)-1 {
+      fmt.Printf("%s; %s\n",
+        seg.ArriveTime.FormatHHMM(), seg.ToStation)
     }
+  }
 }
 
-
 func main() {
-	// Initialize global variables (defined in types.go)
-	stationNameToIndex = make(map[StationID]int)
-	allStationNames = []StationID{}
-	numAllStations = 0
-	lineSchedules = []Trip{}
-	// memo will be initialized in findFastestRoute
+  stationNameToIndex = make(map[StationID]int)
+  allStationNames = []StationID{}
+  lineSchedules = []Trip{}
 
-	csvDir := "train_schedules"
-	if _, err := os.Stat(csvDir); os.IsNotExist(err) {
-		log.Printf("Directory %s does not exist. Please create it and add schedule CSV files.", csvDir)
-		return
-	}
+  csvDir := "train_schedules"
+  if _, err := os.Stat(csvDir); os.IsNotExist(err) {
+    log.Printf("Directory %s missing; add your CSVs.", csvDir)
+    return
+  }
+  files, err := os.ReadDir(csvDir)
+  if err != nil {
+    log.Fatalf("read dir %s: %v", csvDir, err)
+  }
+  for _, f := range files {
+    if f.IsDir() || !strings.HasSuffix(strings.ToLower(f.Name()), ".csv") {
+      continue
+    }
+    path := filepath.Join(csvDir, f.Name())
+    abbr := deriveLineAbbrFromName(f.Name())
+    if err := loadCSV(path, abbr); err != nil {
+      log.Printf("err load %s: %v", path, err)
+    }
+  }
+  if len(lineSchedules) == 0 {
+    log.Fatal("no trips loaded")
+  }
+  log.Printf("Loaded %d trips from %d stations.",
+    len(lineSchedules), len(allStationNames))
 
-	files, err := os.ReadDir(csvDir)
-	if err != nil {
-		log.Fatalf("Failed to read CSV directory %s: %v", csvDir, err)
-	}
-	if len(files) == 0 {
-		log.Printf("No files found in directory %s. Please add schedule CSV files.", csvDir)
-		return
-	}
-
-	for _, file := range files {
-		if !file.IsDir() && strings.HasSuffix(strings.ToLower(file.Name()), ".csv") {
-			filePath := filepath.Join(csvDir, file.Name())
-			lineAbbr := deriveLineAbbrFromName(file.Name()) 
-			err := loadCSV(filePath, lineAbbr)              
-			if err != nil {
-				log.Printf("Error loading CSV %s: %v. Skipping this file.", filePath, err)
-			}
-		}
-	}
-	if len(lineSchedules) == 0 {
-		log.Fatalf("No schedules were successfully loaded. Exiting.")
-	}
-	log.Printf("Successfully loaded %d trips from %d unique stations.", len(lineSchedules), len(allStationNames))
-
-	requiredStationsFile := "required_stations.txt"
-	parsedRequiredStations, err := readRequiredStations(requiredStationsFile) 
-	if err != nil {
-		log.Fatalf("Error reading required stations from %s: %v", requiredStationsFile, err)
-	}
-
-	if len(parsedRequiredStations) == 0 {
-		log.Println("No required stations specified in the file. Exiting.")
-		return
-	}
-
-	log.Printf("Attempting to find route for %d required stations from %s", len(parsedRequiredStations), requiredStationsFile)
-	requiredStationsStr := make([]string, len(parsedRequiredStations))
-	for i, s := range parsedRequiredStations {
-		requiredStationsStr[i] = string(s)
-	}
-	log.Printf("Required stations: %s", strings.Join(requiredStationsStr, ", "))
-
-	findFastestRoute(parsedRequiredStations)
+  reqFile := "required_stations.txt"
+  req, err := readRequiredStations(reqFile)
+  if err != nil {
+    log.Fatalf("read req %s: %v", reqFile, err)
+  }
+  log.Printf("Required: %v", req)
+  findFastestRoute(req)
 }

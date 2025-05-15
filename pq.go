@@ -9,19 +9,31 @@ type PriorityQueue []*State
 func (pq PriorityQueue) Len() int { return len(pq) }
 
 func (pq PriorityQueue) Less(i, j int) bool {
-    duration_i := pq[i].CurrentTime - pq[i].JourneyStartTime
-    duration_j := pq[j].CurrentTime - pq[j].JourneyStartTime
-
-    if duration_i != duration_j {
-        return duration_i < duration_j
+    // f(n) = g(n) + h(n)
+    // Where g(n) is the journey time so far and h(n) is the heuristic
+    
+    // The total estimated cost for path i
+    fi := (pq[i].CurrentTime - pq[i].JourneyStartTime) + pq[i].Heuristic
+    
+    // The total estimated cost for path j
+    fj := (pq[j].CurrentTime - pq[j].JourneyStartTime) + pq[j].Heuristic
+    
+    if fi != fj {
+        return fi < fj  // Prioritize paths with lower total estimated cost
     }
-
-    bi := bits.OnesCount64(pq[i].VisitedMask)
-    bj := bits.OnesCount64(pq[j].VisitedMask)
-
-    if bi != bj { return bi > bj } 
+    
+    // If estimated costs are equal, prefer paths that have visited more required stations
+    bi := bits.OnesCount64(pq[i].VisitedMask & targetVisitedMask)
+    bj := bits.OnesCount64(pq[j].VisitedMask & targetVisitedMask)
+    
+    if bi != bj {
+        return bi > bj  // More visited stations is better
+    }
+    
+    // If still tied, prefer paths with fewer segments
     return len(pq[i].Path) < len(pq[j].Path)
 }
+
 
 func (pq PriorityQueue) Swap(i, j int) {
 	pq[i], pq[j] = pq[j], pq[i]

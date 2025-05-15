@@ -63,7 +63,6 @@ func FormatDurationHHMM(duration AbsTime) string {
 	return fmt.Sprintf("%d:%02d", h, m)
 }
 
-
 func FormatMaskForLog(mask uint64, currentStationIdx int, allStationNames []StationID, requiredStationIndices map[int]struct{}, targetMask uint64) string {
 	var visitedRequiredNames []string
 	// var visitedNonRequiredNames []string 

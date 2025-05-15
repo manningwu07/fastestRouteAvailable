@@ -22,7 +22,8 @@ type State struct {
 	VisitedMask       uint64
 	JourneyStartTime  AbsTime
 	Path              []PathSegment
-	IndexInPQ         int // Index of the item in the heap.
+	IndexInPQ         int    
+    Heuristic         AbsTime  
 }
 
 // PathSegment details a single leg of a journey
@@ -56,4 +57,4 @@ var lineSchedules []Trip
 var requiredStationIndices map[int]struct{}
 var targetVisitedMask uint64
 var numAllStations int
-var memo map[MemoKey]MemoValue
+// var memo map[MemoKey]MemoValue
