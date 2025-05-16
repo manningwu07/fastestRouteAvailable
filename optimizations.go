@@ -6,6 +6,7 @@ import (
 
 // Beam Search (Take top optimial and prune the rest; trades accuracy for speed + memory/time usage)
 var useBeam bool = true
+// var useBeam bool = false
 
 const (
 	maxBeamWidth   = 10000

@@ -15,6 +15,12 @@ type Trip struct {
 	Stops    []TripStop
 }
 
+type RunEdge struct {
+	FromStation StationID
+	ToStation   StationID
+	TravelTime  AbsTime
+}
+
 // State for Dijkstra's algorithm
 type State struct {
 	CurrentTime       AbsTime
@@ -22,19 +28,19 @@ type State struct {
 	VisitedMask       uint64
 	JourneyStartTime  AbsTime
 	Path              []PathSegment
-	IndexInPQ         int    
-    Heuristic         AbsTime  
+	IndexInPQ         int
+	Heuristic         AbsTime
 }
 
 // PathSegment details a single leg of a journey
 type PathSegment struct {
-	IsStart      bool
-	IsEnd        bool
-	FromStation  StationID
-	ToStation    StationID
-	LineAbbr     string
-	DepartTime   AbsTime
-	ArriveTime   AbsTime
+	IsStart     bool
+	IsEnd       bool
+	FromStation StationID
+	ToStation   StationID
+	LineAbbr    string
+	DepartTime  AbsTime
+	ArriveTime  AbsTime
 }
 
 // MemoKey for memoization table
@@ -54,7 +60,9 @@ type MemoValue struct {
 var allStationNames []StationID
 var stationNameToIndex map[StationID]int
 var lineSchedules []Trip
+var runRoutes []RunEdge
 var requiredStationIndices map[int]struct{}
 var targetVisitedMask uint64
 var numAllStations int
+
 // var memo map[MemoKey]MemoValue
