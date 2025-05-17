@@ -4,13 +4,14 @@ import (
 	"container/heap"
 	"fmt"
 	"log"
+	"math/bits"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
 )
 
-func findFastestRoute(inputRequiredStations []StationID) {
+func findFastestRoute(inputRequiredStations []StationID, startStationID StationID) {
 	if len(inputRequiredStations) == 0 {
 		fmt.Println("No required stations specified.")
 		return
@@ -39,6 +40,30 @@ func findFastestRoute(inputRequiredStations []StationID) {
 		}
 	}
 
+	startStationIdx,  startStationExistsInAll := stationNameToIndex[startStationID]
+    if !startStationExistsInAll {
+        // This should have been caught in main, but as a safeguard:
+        log.Fatalf("Start station %s not found in stationNameToIndex.", startStationID)
+        return
+    }
+
+	isStartStationRequired := (targetVisitedMask & (1 << uint(startStationIdx))) != 0
+	onlyStartIsRequired := isStartStationRequired && (bits.OnesCount64(targetVisitedMask) == 1)
+	noRequiredStationsAtAll := len(inputRequiredStations) == 0
+
+
+	if onlyStartIsRequired || noRequiredStationsAtAll {
+		fmt.Println("Total time: 0:00")
+		fmt.Println("(Times in h:mm)")
+		// The journey conceptually "starts" and "ends" at the start station at the same time.
+		// Pick a nominal time like 0, or the earliest possible departure if that makes more sense.
+		// For 0 duration, the time itself doesn't matter as long as Depart=Arrive.
+		fmt.Printf("%s; %s\n", AbsTime(0).FormatHHMM(), startStationID) 
+		fmt.Printf("%s; %s\n", AbsTime(0).FormatHHMM(), startStationID) 
+		log.Println("Start station is effectively the only target or no targets specified. Duration is 0.")
+		return
+	}
+
 	// Init PQ & memo
 	pq := make(PriorityQueue, 0)
 	heap.Init(&pq)
@@ -47,42 +72,67 @@ func findFastestRoute(inputRequiredStations []StationID) {
 	bestOverallDuration := AbsTime(1<<31 - 1)
 	var bestOverallPath []PathSegment
 
-	// Seed initial states from every edge
+	log.Printf("Seeding initial states from start station: %s (index %d)", startStationID, startStationIdx)
 	for _, edge := range simplifiedGraph.Edges {
-		fromIdx, okF := stationNameToIndex[edge.FromStation]
+		if edge.FromStation != startStationID {
+			continue // Only consider edges departing from the start station
+		}
+
+		// fromIdx will always be startStationIdx here
 		toIdx, okT := stationNameToIndex[edge.ToStation]
-		if !okF || !okT {
+		if !okT {
+			log.Printf("Warning: Destination station %s for edge from %s not found in index. Skipping edge.", edge.ToStation, edge.FromStation)
 			continue
 		}
+
+		// Initial mask: mark start station as visited if it's required,
+		// and the destination of the first leg if it's required.
 		mask := uint64(0)
-		if _, ok := requiredStationIndices[fromIdx]; ok {
-			mask |= (1 << uint(fromIdx))
+		if _, ok := requiredStationIndices[startStationIdx]; ok {
+			mask |= (1 << uint(startStationIdx))
 		}
 		if _, ok := requiredStationIndices[toIdx]; ok {
 			mask |= (1 << uint(toIdx))
 		}
+
+		// The journey starts with this first leg.
+		// JourneyStartTime is the departure time of this first leg.
+		journeyStartTimeForThisPath := edge.DepartureTime
+		
+		// Path starts with a conceptual "at start station" segment, then the first travel leg.
 		path := []PathSegment{
-			{IsStart: true,
-				FromStation: edge.FromStation,
+			{ // Conceptual start at the departure time of the first leg
+				IsStart:     true,
+				FromStation: startStationID,
+				DepartTime:  journeyStartTimeForThisPath,
+				ArriveTime:  journeyStartTimeForThisPath,
+			},
+			{ // The first actual travel leg
+				FromStation: edge.FromStation, // This is startStationID
+				ToStation:   edge.ToStation,
+				LineAbbr:    edge.LineAbbr,
 				DepartTime:  edge.DepartureTime,
-				ArriveTime:  edge.DepartureTime},
-			{FromStation: edge.FromStation,
-				ToStation:  edge.ToStation,
-				LineAbbr:   edge.LineAbbr,
-				DepartTime: edge.DepartureTime,
-				ArriveTime: edge.ArrivalTime},
+				ArriveTime: edge.ArrivalTime,
+			},
 		}
+
 		st := &State{
-			CurrentTime:       edge.ArrivalTime,
-			CurrentStationIdx: toIdx,
+			CurrentTime:       edge.ArrivalTime,    // Current time is arrival after the first leg
+			CurrentStationIdx: toIdx,               // Current station is destination of the first leg
 			VisitedMask:       mask,
-			JourneyStartTime:  edge.DepartureTime,
+			JourneyStartTime:  journeyStartTimeForThisPath, // Time the whole journey began
 			Path:              path,
+			// IndexInPQ will be set by heap.Push
 		}
-		// A*: assign heuristic
 		st.Heuristic = calculateHeuristic(st.CurrentStationIdx, st.VisitedMask)
 		heap.Push(&pq, st)
 	}
+    if pq.Len() == 0 {
+        log.Printf("No outgoing edges found from start station %s. Cannot find a route.", startStationID)
+        fmt.Println("No route found starting from the specified station.")
+        return
+    }
+
 
 	processed := 0
 	pops := 0
@@ -130,7 +180,10 @@ func findFastestRoute(inputRequiredStations []StationID) {
 		curID := allStationNames[cur.CurrentStationIdx]
 		now := cur.CurrentTime
 
+		isFirstHop := (cur.JourneyStartTime < 0)
+
 		for _, edge := range simplifiedGraph.Edges {
+
 			if edge.FromStation != curID {
 				continue
 			}
@@ -147,6 +200,11 @@ func findFastestRoute(inputRequiredStations []StationID) {
 				}
 				depart = edge.DepartureTime
 				arrive = edge.ArrivalTime
+			}
+
+			js := cur.JourneyStartTime
+			if isFirstHop {
+				js = depart
 			}
 
 			// same visited‐mask / best‐so‐far pruning as before
@@ -181,11 +239,11 @@ func findFastestRoute(inputRequiredStations []StationID) {
 				CurrentTime:       arrive,
 				CurrentStationIdx: ni,
 				VisitedMask:       newMask,
-				JourneyStartTime:  cur.JourneyStartTime,
+				JourneyStartTime:  js,
 				Path:              np,
-			}
-			ns.Heuristic = calculateHeuristic(ni, newMask)
-			heap.Push(&pq, ns)
+			  }
+			  ns.Heuristic = calculateHeuristic(ni, newMask)
+			  heap.Push(&pq, ns)
 		}
 
 		// Use beam search to keep the queue small
@@ -231,6 +289,7 @@ func main() {
 	allStationNames = []StationID{}
 	lineSchedules = []Trip{}
 	runRoutes = nil
+	numAllStations = 0
 
 	loadDir("train_schedules", deriveLineAbbrFromName, loadScheduledCSV)
 	loadDir("bus_schedules", deriveLineAbbrFromName, loadScheduledCSV)
@@ -251,14 +310,19 @@ func main() {
 
 	// read required stations
 	reqFile := "required_stations.txt"
-	req, err := readRequiredStations(reqFile)
+	reqStations, startStationID, err := readRequiredStations(reqFile)
 	if err != nil {
-		log.Fatalf("read required stations %s: %v", reqFile, err)
+		log.Fatalf("read required stations file %s: %v", reqFile, err)
 	}
-	if len(req) == 0 {
-		log.Fatalf("no required stations specified in %s", reqFile)
+	if len(reqStations) == 0 {
+		log.Printf("Warning: no required stations specified in %s, but continuing with start station.", reqFile)
+		// Or log.Fatalf if required stations are mandatory for your use case
 	}
-	log.Printf("Required stations: %v", req)
+	if _, ok := stationNameToIndex[startStationID]; !ok {
+		log.Fatalf("The specified start station '%s' is not a known station.", startStationID)
+	}
+	log.Printf("Required stations: %v", reqStations)
+	log.Printf("Starting station: %s", startStationID)
 
 	for _, r := range runRoutes {
 		for _, s := range []StationID{r.FromStation, r.ToStation} {
@@ -271,7 +335,7 @@ func main() {
 	}
 
 	start := time.Now()
-	findFastestRoute(req)
+	findFastestRoute(reqStations, startStationID)
 	log.Printf("Elapsed time: %s", time.Since(start))
 }
 

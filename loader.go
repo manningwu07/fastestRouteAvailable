@@ -208,35 +208,73 @@ func deriveLineAbbrFromName(filename string) string {
 	return name
 }
 
-func readRequiredStations(filePath string) ([]StationID, error) {
+func readRequiredStations(filePath string) ([]StationID, StationID, error) {
 	file, err := os.Open(filePath)
 	if err != nil {
-		return nil, fmt.Errorf("open required_stations %s: %w", filePath, err)
+		return nil, "", fmt.Errorf("open required_stations %s: %w", filePath, err)
 	}
 	defer file.Close()
 
 	var stations []StationID
+	var startStation StationID
 	scanner := bufio.NewScanner(file)
 	lineNum := 0
-	for scanner.Scan() {
+
+	// Read required stations (first line)
+	if scanner.Scan() {
 		lineNum++
 		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		parts := strings.Split(line, ",")
-		for _, name := range parts {
-			trimmedName := strings.TrimSpace(name)
-			if trimmedName != "" {
-				stations = append(stations, StationID(trimmedName))
+		if line != "" && !strings.HasPrefix(line, "#") {
+			parts := strings.Split(line, ",")
+			for _, name := range parts {
+				trimmedName := strings.TrimSpace(name)
+				if trimmedName != "" {
+					stations = append(stations, StationID(trimmedName))
+				}
 			}
 		}
-		break // Expect all on one line
+	} else {
+		if err := scanner.Err(); err != nil {
+			return nil, "", fmt.Errorf("read required_stations (first line) from %s: %w", filePath, err)
+		}
+		// Allow empty required stations if a start station is provided,
+		// though typical use implies required stations.
+		// Or return error if first line is mandatory and empty.
+		// For now, let's assume it can be empty if file ends.
 	}
+
+	// Read start station (second line)
+	if scanner.Scan() {
+		lineNum++
+		line := strings.TrimSpace(scanner.Text())
+		if line != "" && !strings.HasPrefix(line, "#") {
+			// Expecting a single station name for the start station
+			parts := strings.Split(line, ",") // Handle if accidentally comma-separated
+			if len(parts) > 0 {
+				trimmedName := strings.TrimSpace(parts[0])
+				if trimmedName != "" {
+					startStation = StationID(trimmedName)
+				}
+			}
+		}
+	} else {
+		if err := scanner.Err(); err != nil {
+			// If only one line was present, scanner.Err() might be nil.
+			// We need to check if startStation is empty.
+			// This function now expects a start station.
+			return stations, "", fmt.Errorf("read start_station (second line) from %s (line %d): %w", filePath, lineNum, errors.New("start station line missing or empty"))
+		}
+	}
+
 	if err := scanner.Err(); err != nil {
-		return nil, fmt.Errorf("read required_stations %s (line %d): %w", filePath, lineNum, err)
+		return nil, "", fmt.Errorf("read required_stations %s (line %d): %w", filePath, lineNum, err)
 	}
-	return stations, nil
+
+	if startStation == "" {
+		return stations, "", fmt.Errorf("start station not specified or empty in %s", filePath)
+	}
+
+	return stations, startStation, nil
 }
 
 type SimplifiedGraph struct {
