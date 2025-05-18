@@ -283,8 +283,8 @@ func readRequiredStations(filePath string) ([]StationID, StationID, error) {
 }
 
 type SimplifiedGraph struct {
-	Edges            []SimplifiedEdge
-	CriticalStations map[StationID]bool
+    AdjacencyList    map[StationID][]SimplifiedEdge // Add this
+    CriticalStations map[StationID]bool
 }
 
 type SimplifiedEdge struct {
@@ -508,7 +508,7 @@ func buildSimplifiedGraph(requiredStations []StationID) SimplifiedGraph {
 	log.Printf("Added %d required stations from user input", requiredCount)
 
 	// Create direct edges between critical stations
-	var simplifiedEdges []SimplifiedEdge
+	adjacencyList := make(map[StationID][]SimplifiedEdge)
 
 	for _, trip := range lineSchedules {
 		var lastCriticalIdx int = -1
@@ -522,33 +522,36 @@ func buildSimplifiedGraph(requiredStations []StationID) SimplifiedGraph {
 					departureTime := trip.Stops[lastCriticalIdx].Time
 					arrivalTime := stop.Time
 
+					sEdge := SimplifiedEdge{
+						FromStation:   fromStation,
+						ToStation:     toStation,
+						LineAbbr:      trip.LineAbbr,
+						TravelTime:    arrivalTime - departureTime, // Ensure this is MIN_DURATION
+						DepartureTime: departureTime,
+						ArrivalTime:   arrivalTime,
+					}
+
 					// Only add the edge if it involves actual travel (not staying at the same station)
 					if fromStation != toStation {
-						simplifiedEdges = append(simplifiedEdges, SimplifiedEdge{
-							FromStation:   fromStation,
-							ToStation:     toStation,
-							LineAbbr:      trip.LineAbbr,
-							TravelTime:    arrivalTime - departureTime,
-							DepartureTime: departureTime,
-							ArrivalTime:   arrivalTime,
-						})
-					}
+						adjacencyList[fromStation] = append(adjacencyList[fromStation], sEdge)
+					 }
 				}
 				lastCriticalIdx = i
 			}
 		}
 	}
-
-	for _, r := range runRoutes {
-		simplifiedEdges = append(simplifiedEdges, SimplifiedEdge{
-			FromStation:   r.FromStation,
-			ToStation:     r.ToStation,
-			LineAbbr:      "RUN",
-			TravelTime:    r.TravelTime,
-			DepartureTime: 0,
-			ArrivalTime:   r.TravelTime,
-		})
-	}
+	
+    for _, r := range runRoutes {
+        sEdge := SimplifiedEdge{
+            FromStation:   r.FromStation,
+            ToStation:     r.ToStation,
+            LineAbbr:      "RUN",
+            TravelTime:    r.TravelTime,
+            DepartureTime: 0, 
+            ArrivalTime:   r.TravelTime,
+        }
+        adjacencyList[r.FromStation] = append(adjacencyList[r.FromStation], sEdge)
+    }
 
 	// Log critical stations
 	log.Printf("Identified %d total critical stations", len(criticalStations))
@@ -563,10 +566,10 @@ func buildSimplifiedGraph(requiredStations []StationID) SimplifiedGraph {
 	}
 
 	// Log edge count
-	log.Printf("Created %d edges in simplified graph", len(simplifiedEdges))
+	log.Printf("Built adjacency list with %d source stations.", len(adjacencyList))
 
 	return SimplifiedGraph{
-		Edges:            simplifiedEdges,
+		AdjacencyList:    adjacencyList,
 		CriticalStations: criticalStations,
 	}
 }

@@ -20,13 +20,16 @@ func findFastestRoute(inputRequiredStations []StationID, startStationID StationI
 	// Build the simplified graph
 	simplifiedGraph := buildSimplifiedGraph(inputRequiredStations)
 
-	// Precompute the heuristic distances for A*
-	minTravelTimes = precomputeMinTravelTimes(
+	allSimplifiedEdgesForPrecompute := []SimplifiedEdge{}
+	for _, edgesFromNode := range simplifiedGraph.AdjacencyList {
+		allSimplifiedEdgesForPrecompute = append(allSimplifiedEdgesForPrecompute, edgesFromNode...)
+	}
+
+	minTravelTimes = precomputeMinTravelTimes( // This is your OLD precomputeMinTravelTimes
 		simplifiedGraph.CriticalStations,
-		simplifiedGraph.Edges,
+		allSimplifiedEdgesForPrecompute,
 	)
 
-	// --- BEGIN REPLACEMENT OF targetVisitedMask and requiredStationIndices SETUP ---
 	// 1. Identify all unique required stations and get their global indices
 	tempReq := make(map[StationID]struct{})
 	for _, s := range inputRequiredStations {
@@ -95,12 +98,6 @@ func findFastestRoute(inputRequiredStations []StationID, startStationID StationI
 		return
 	}
 
-	// Precompute heuristic distances (needs to be after compactTargetMask is set if heuristic uses it)
-	minTravelTimes = precomputeMinTravelTimes(
-		simplifiedGraph.CriticalStations,
-		simplifiedGraph.Edges,
-	)
-
 	isStartStationRequiredCompact := false
 	var startStationCompactBitPos int = -1
 	if cbPos, ok := globalIndexToCompactBitPos[startStationIdx]; ok {
@@ -137,57 +134,49 @@ func findFastestRoute(inputRequiredStations []StationID, startStationID StationI
 	var bestOverallPath []PathSegment
 
 	log.Printf("Seeding initial states from start station: %s (global index %d)", startStationID, startStationIdx)
-	for _, edge := range simplifiedGraph.Edges {
-		if edge.FromStation != startStationID {
-			continue // Only consider edges departing from the start station
-		}
+	if edgesFromStart, ok := simplifiedGraph.AdjacencyList[startStationID]; ok {
+		for _, edge := range edgesFromStart {
+			toIdx, okT := stationNameToIndex[edge.ToStation]
+			if !okT {
+				log.Printf("Warning: Dest station %s for edge from %s not in index. Skipping.", edge.ToStation, edge.FromStation)
+				continue
+			}
 
-		// fromIdx will always be startStationIdx here
-		toIdx, okT := stationNameToIndex[edge.ToStation]
-		if !okT {
-			log.Printf("Warning: Destination station %s for edge from %s not found in index. Skipping edge.", edge.ToStation, edge.FromStation)
-			continue
-		}
+			currentCompactMask := uint64(0)
+			if cbPos, isReq := globalIndexToCompactBitPos[startStationIdx]; isReq {
+				currentCompactMask |= (uint64(1) << uint(cbPos))
+			}
+			if cbPos, isReq := globalIndexToCompactBitPos[toIdx]; isReq {
+				currentCompactMask |= (uint64(1) << uint(cbPos))
+			}
 
-		// Initial mask: mark start station as visited if it's required,
-		// and the destination of the first leg if it's required.
-		currentCompactMask := uint64(0)
-		if compactBitPos, isReq := globalIndexToCompactBitPos[startStationIdx]; isReq {
-			currentCompactMask |= (uint64(1) << uint(compactBitPos))
-		}
-		if compactBitPos, isReq := globalIndexToCompactBitPos[toIdx]; isReq {
-			currentCompactMask |= (uint64(1) << uint(compactBitPos))
-		}
-		// The journey starts with this first leg.
-		// JourneyStartTime is the departure time of this first leg.
-		journeyStartTimeForThisPath := edge.DepartureTime
+			journeyStartTimeForThisPath := edge.DepartureTime
+			path := []PathSegment{
+				{ // Conceptual start at the departure time of the first leg
+					IsStart:     true,
+					FromStation: startStationID,
+					DepartTime:  journeyStartTimeForThisPath,
+					ArriveTime:  journeyStartTimeForThisPath,
+				},
+				{ // The first actual travel leg
+					FromStation: edge.FromStation, // This is startStationID
+					ToStation:   edge.ToStation,
+					LineAbbr:    edge.LineAbbr,
+					DepartTime:  edge.DepartureTime,
+					ArriveTime:  edge.ArrivalTime,
+				},
+			}
 
-		// Path starts with a conceptual "at start station" segment, then the first travel leg.
-		path := []PathSegment{
-			{ // Conceptual start at the departure time of the first leg
-				IsStart:     true,
-				FromStation: startStationID,
-				DepartTime:  journeyStartTimeForThisPath,
-				ArriveTime:  journeyStartTimeForThisPath,
-			},
-			{ // The first actual travel leg
-				FromStation: edge.FromStation, // This is startStationID
-				ToStation:   edge.ToStation,
-				LineAbbr:    edge.LineAbbr,
-				DepartTime:  edge.DepartureTime,
-				ArriveTime:  edge.ArrivalTime,
-			},
+			st := &State{
+				CurrentTime:       edge.ArrivalTime,
+				CurrentStationIdx: toIdx,
+				VisitedMask:       currentCompactMask,
+				JourneyStartTime:  journeyStartTimeForThisPath,
+				Path:              path,
+			}
+			st.Heuristic = calculateHeuristic(st.CurrentStationIdx, st.VisitedMask)
+			heap.Push(&pq, st)
 		}
-
-		st := &State{
-			CurrentTime:       edge.ArrivalTime, // Current time is arrival after the first leg
-			CurrentStationIdx: toIdx,            // Current station is destination of the first leg
-			VisitedMask:       currentCompactMask,
-			JourneyStartTime:  journeyStartTimeForThisPath, // Time the whole journey began
-			Path:              path,
-		}
-		st.Heuristic = calculateHeuristic(st.CurrentStationIdx, st.VisitedMask)
-		heap.Push(&pq, st)
 	}
 	if pq.Len() == 0 {
 		log.Printf("No outgoing edges found from start station %s. Cannot find a route.", startStationID)
@@ -203,9 +192,8 @@ func findFastestRoute(inputRequiredStations []StationID, startStationID StationI
 		processed++
 		pops++
 		if processed%10000 == 0 {
-			log.Printf("Processed %d states. PQ size: %d. Best: %s. Current: %s",
-				processed, pq.Len(), FormatDurationHHMM(bestOverallDuration),
-				FormatMaskForLog(cur.VisitedMask, cur.CurrentStationIdx))
+			log.Printf("Processed %d states. PQ size: %d. Best: %s",
+				processed, pq.Len(), FormatDurationHHMM(bestOverallDuration))
 		}
 
 		g := cur.CurrentTime - cur.JourneyStartTime
@@ -233,84 +221,78 @@ func findFastestRoute(inputRequiredStations []StationID, startStationID StationI
 			if g < bestOverallDuration {
 				bestOverallDuration = g
 				bestOverallPath = cur.Path
-				log.Printf("New best! %s (%d segments). Path End State: %s",
-					FormatDurationHHMM(g), len(cur.Path)-1,
-					FormatMaskForLog(cur.VisitedMask, cur.CurrentStationIdx))
+				log.Printf("New best! %s (%d segments).",
+					FormatDurationHHMM(g), len(cur.Path)-1)
 			}
 			continue
 		}
 
 		curID := allStationNames[cur.CurrentStationIdx]
 		now := cur.CurrentTime
-
 		isFirstHop := (cur.JourneyStartTime < 0)
 
-		for _, edge := range simplifiedGraph.Edges {
+		if edgesFromCur, ok := simplifiedGraph.AdjacencyList[curID]; ok {
+			for _, edge := range edgesFromCur {
+				var depart, arrive AbsTime
+				if edge.LineAbbr == "RUN" {
+					// always available, zero wait
+					depart = now
+					arrive = now + edge.TravelTime
+				} else {
+					if edge.DepartureTime < now {
+						continue
+					}
+					depart = edge.DepartureTime
+					arrive = edge.ArrivalTime
+				}
 
-			if edge.FromStation != curID {
-				continue
-			}
+				js := cur.JourneyStartTime
+				if isFirstHop {
+					js = depart
+				}
 
-			// Scheduled edges must respect departureTime ≥ now
-			var depart, arrive AbsTime
-			if edge.LineAbbr == "RUN" {
-				// always available, zero wait
-				depart = now
-				arrive = now + edge.TravelTime
-			} else {
-				if edge.DepartureTime < now {
+				// same visited‐mask / best‐so‐far pruning as before
+				nextStationGlobalIdx := stationNameToIndex[edge.ToStation]
+				newCompactMask := cur.VisitedMask // Start with current compact mask
+				if compactBitPos, isReq := globalIndexToCompactBitPos[nextStationGlobalIdx]; isReq {
+					newCompactMask |= (uint64(1) << uint(compactBitPos))
+				}
+				newG := arrive - cur.JourneyStartTime
+				if bestOverallDuration < AbsTime(1<<31-1) && newG >= bestOverallDuration {
 					continue
 				}
-				depart = edge.DepartureTime
-				arrive = edge.ArrivalTime
-			}
+				tb2 := int(arrive%(24*60)) / 10
+				key2 := MemoKey{
+					StationIdx:  nextStationGlobalIdx,
+					VisitedMask: newCompactMask,
+					TimeRange:   tb2,
+				}
+				if mv, ok := memo[key2]; ok && newG >= mv.MinDurationSoFar {
+					continue
+				}
 
-			js := cur.JourneyStartTime
-			if isFirstHop {
-				js = depart
-			}
+				// build the new PathSegment (with "RUN" as LineAbbr)
+				np := make([]PathSegment, len(cur.Path))
+				copy(np, cur.Path)
+				np = append(np, PathSegment{
+					FromStation: curID,
+					ToStation:   edge.ToStation,
+					LineAbbr:    edge.LineAbbr,
+					DepartTime:  depart,
+					ArriveTime:  arrive,
+				})
 
-			// same visited‐mask / best‐so‐far pruning as before
-			nextStationGlobalIdx := stationNameToIndex[edge.ToStation]
-			newCompactMask := cur.VisitedMask // Start with current compact mask
-			if compactBitPos, isReq := globalIndexToCompactBitPos[nextStationGlobalIdx]; isReq {
-				newCompactMask |= (uint64(1) << uint(compactBitPos))
+				// push new state
+				ns := &State{
+					CurrentTime:       arrive,
+					CurrentStationIdx: nextStationGlobalIdx,
+					VisitedMask:       newCompactMask,
+					JourneyStartTime:  js,
+					Path:              np,
+				}
+				ns.Heuristic = calculateHeuristic(ns.CurrentStationIdx, ns.VisitedMask)
+				heap.Push(&pq, ns)
 			}
-			newG := arrive - cur.JourneyStartTime
-			if bestOverallDuration < AbsTime(1<<31-1) && newG >= bestOverallDuration {
-				continue
-			}
-			tb2 := int(arrive%(24*60)) / 10
-			key2 := MemoKey{
-				StationIdx:  nextStationGlobalIdx,
-				VisitedMask: newCompactMask,
-				TimeRange:   tb2,
-			}
-			if mv, ok := memo[key2]; ok && newG >= mv.MinDurationSoFar {
-				continue
-			}
-
-			// build the new PathSegment (with "RUN" as LineAbbr)
-			np := make([]PathSegment, len(cur.Path))
-			copy(np, cur.Path)
-			np = append(np, PathSegment{
-				FromStation: curID,
-				ToStation:   edge.ToStation,
-				LineAbbr:    edge.LineAbbr,
-				DepartTime:  depart,
-				ArriveTime:  arrive,
-			})
-
-			// push new state
-			ns := &State{
-				CurrentTime:       arrive,
-				CurrentStationIdx: nextStationGlobalIdx,
-				VisitedMask:       newCompactMask,
-				JourneyStartTime:  js,
-				Path:              np,
-			}
-			ns.Heuristic = calculateHeuristic(ns.CurrentStationIdx, ns.VisitedMask)
-			heap.Push(&pq, ns)
 		}
 
 		// Use beam search to keep the queue small

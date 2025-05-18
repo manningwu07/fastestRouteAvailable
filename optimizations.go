@@ -125,77 +125,88 @@ func calculateHeuristic(currentStationGlobalIdx int, currentCompactMask uint64) 
 		return minTimeToFirstUnvisited
 	}
 
-	// Simplified Prim's-like approach for MST cost on unvisitedRequiredStationIDs
 	mstCost := AbsTime(0)
-	// Need a set of stations included in the MST, starting with one arbitrary unvisited station.
-	// The cost is between the unvisited required stations themselves.
-	if len(unvisitedRequiredStationIDs) > 0 {
-		// `nodesForMST` are the StationIDs of the unvisited required stations
-		nodesForMST := make([]StationID, len(unvisitedRequiredStationIDs))
-		copy(nodesForMST, unvisitedRequiredStationIDs)
+numUnvisited := len(unvisitedRequiredStationIDs)
 
-		// visitedInMST tracks stations added to our conceptual MST of *unvisited required stations*
-		// visitedInMST := make(map[StationID]bool)
-		// Add the "closest" unvisited required station to start building the MST from.
-		// Or, more simply, just pick the first one.
-        
-        // Let's find the unvisited station that is closest to currentStationID to be the "entry point"
-        // into the MST of remaining stations. The minTimeToFirstUnvisited is the cost to get to this "entry cloud".
-        // Then, we sum the MST of the unvisitedRequiredStationIDs themselves.
+if numUnvisited > 0 {
+    // --- Start Prim's Algorithm for MST on unvisitedRequiredStationIDs ---
+    
+    // `key` stores the minimum weight edge to connect a station to the MST.
+    // Initialize with "infinity".
+    minEdgeWeightToMST := make(map[StationID]AbsTime)
+    
+    // `inMST` tracks stations already included in the MST.
+    inMST := make(map[StationID]bool)
+    
+    // `parent` can store the MST structure if needed, but for cost, not essential.
 
-		if len(nodesForMST) > 0 {
-			// Initialize MST with the first node in nodesForMST
-			// This is a simplification; a full Prim/Kruskal is more robust.
-            // This greedy MST approximation is what was there before.
-            
-            // We need a set of nodes for the MST: unvisitedRequiredStationIDs
-            mstNodes := make(map[StationID]struct{})
-            for _, id := range unvisitedRequiredStationIDs {
-                mstNodes[id] = struct{}{}
+    // Convert unvisitedRequiredStationIDs to a map for quick lookups
+    unvisitedSet := make(map[StationID]struct{}, numUnvisited)
+    for _, id := range unvisitedRequiredStationIDs {
+        unvisitedSet[id] = struct{}{}
+        minEdgeWeightToMST[id] = AbsTime(1<<31 - 1) // Initialize to "infinity"
+    }
+
+    // Start Prim's from the first unvisited required station
+    // (or any arbitrary one from unvisitedRequiredStationIDs)
+    startNodeMST := unvisitedRequiredStationIDs[0]
+    minEdgeWeightToMST[startNodeMST] = 0 // Cost to add the first node is 0
+
+    for count := 0; count < numUnvisited; count++ {
+        // Find the station `u` not yet in MST with the minimum edge weight.
+        minWeight := AbsTime(1<<31 - 1)
+        var u StationID = "" // Current station to add to MST
+
+        for _, stationID := range unvisitedRequiredStationIDs {
+            if !inMST[stationID] && minEdgeWeightToMST[stationID] < minWeight {
+                minWeight = minEdgeWeightToMST[stationID]
+                u = stationID
             }
+        }
 
-            if len(mstNodes) > 0 {
-                // Start MST from an arbitrary node in the set
-                var startNodeMST StationID
-                for id := range mstNodes { // get first element
-                    startNodeMST = id
-                    break
-                }
-
-                mstIncluded := make(map[StationID]bool)
-                mstIncluded[startNodeMST] = true
-                
-                for len(mstIncluded) < len(mstNodes) {
-                    minEdgeToMST := AbsTime(1<<31 - 1)
-                    var nextNodeToInclude StationID
-                    foundNextEdge := false
-
-                    for includedNodeID := range mstIncluded {
-                        for potentialNextNodeID := range mstNodes {
-                            if !mstIncluded[potentialNextNodeID] {
-                                if _, ok := minTravelTimes[includedNodeID]; !ok { continue }
-                                if travelTime, ok := minTravelTimes[includedNodeID][potentialNextNodeID]; ok {
-                                    if travelTime < minEdgeToMST {
-                                        minEdgeToMST = travelTime
-                                        nextNodeToInclude = potentialNextNodeID
-                                        foundNextEdge = true
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if !foundNextEdge || minEdgeToMST == AbsTime(1<<31-1) {
-                        // Cannot connect more nodes to the MST, graph might be partitioned
-                        // among remaining required stations. Add a large penalty for each un-added node.
-                        mstCost += AbsTime(24 * 60 * (len(mstNodes) - len(mstIncluded)))
-                        break
-                    }
-                    mstCost += minEdgeToMST
-                    mstIncluded[nextNodeToInclude] = true
+        if u == "" { // Should not happen if graph is connected
+            // Could happen if remaining unvisited stations are disconnected
+            // Add a penalty for remaining disconnected nodes
+            disconnectedCount := 0
+            for _, stationID := range unvisitedRequiredStationIDs {
+                if !inMST[stationID] {
+                    disconnectedCount++
                 }
             }
-		}
-	}
-	return minTimeToFirstUnvisited + mstCost
+            mstCost += AbsTime(24 * 60 * disconnectedCount) // Heavy penalty
+            break
+        }
+
+        inMST[u] = true
+        if minEdgeWeightToMST[u] == AbsTime(1<<31 - 1) {
+            // This station is unreachable from the current MST component.
+            // This implies the graph of unvisited required stations is disconnected.
+            // Add a large penalty.
+             mstCost += AbsTime(24 * 60) // Penalty for this one node
+             continue // Try to connect other components if they exist
+        }
+        mstCost += minEdgeWeightToMST[u]
+
+
+        // Update minEdgeWeightToMST for all adjacent stations `v` of `u`
+        // "Adjacent" here means all other unvisited required stations.
+        if _, uInMinTravel := minTravelTimes[u]; !uInMinTravel {
+            // If u itself is not a source in minTravelTimes (shouldn't happen if precomputed correctly for all critical/required)
+            continue
+        }
+
+        for _, v := range unvisitedRequiredStationIDs {
+            if !inMST[v] { // If v is not yet in MST
+                if travelTime, connected := minTravelTimes[u][v]; connected {
+                    if travelTime < minEdgeWeightToMST[v] {
+                        minEdgeWeightToMST[v] = travelTime
+                        // If using a PQ that supports DecreaseKey, update it here.
+                    }
+                }
+            }
+        }
+    }
+    // --- End Prim's Algorithm ---
+}
+return minTimeToFirstUnvisited + mstCost
 }

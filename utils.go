@@ -74,7 +74,7 @@ func FormatMaskForLog(
 	var visitedRequiredNames []string
 	numVisitedRequired := 0
 
-	for compactBitPos := 0; compactBitPos < numCompactBits; compactBitPos++ {
+	for compactBitPos := range numCompactBits {
 		if (compactMask & (uint64(1) << uint(compactBitPos))) != 0 {
 			numVisitedRequired++
 			if compactBitPos < len(requiredGlobalIndicesList) { // Safety check
