@@ -27,20 +27,21 @@ type State struct {
 	CurrentStationIdx int
 	VisitedMask       uint64
 	JourneyStartTime  AbsTime
-	Path              []PathSegment
+	CurrentPathSegment *PathSegment
+	PathLength         int
 	IndexInPQ         int
 	Heuristic         AbsTime
 }
 
 // PathSegment details a single leg of a journey
 type PathSegment struct {
-	IsStart     bool
-	IsEnd       bool
+	IsStart         bool
 	FromStation StationID
 	ToStation   StationID
 	LineAbbr    string
 	DepartTime  AbsTime
 	ArriveTime  AbsTime
+	PreviousSegment *PathSegment
 }
 
 // MemoKey for memoization table

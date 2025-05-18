@@ -19,6 +19,7 @@ const (
 // MinTravelTimes holds the fastest possible travel times between stations
 var minTravelTimes map[StationID]map[StationID]AbsTime
 
+
 // Precompute minimum travel times between all critical stations
 func precomputeMinTravelTimes(criticalStations map[StationID]bool, edges []SimplifiedEdge) map[StationID]map[StationID]AbsTime {
 	result := make(map[StationID]map[StationID]AbsTime)

@@ -26,7 +26,7 @@ func (pq PriorityQueue) Less(i, j int) bool {
         return bi > bj // More visited required stations is better
     }
 
-    return len(pq[i].Path) < len(pq[j].Path)
+	return pq[i].PathLength < pq[j].PathLength
 }
 
 
