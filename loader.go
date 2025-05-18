@@ -198,6 +198,9 @@ func deriveLineAbbrFromName(filename string) string {
 	if strings.Contains(name, "orange") {
 		return "O"
 	}
+	if strings.Contains(name, "bus") {
+		return "BUS"
+	}
 	if len(name) > 0 {
 		firstChar := strings.ToUpper(string(name[0]))
 		switch firstChar {
@@ -205,7 +208,9 @@ func deriveLineAbbrFromName(filename string) string {
 			return firstChar
 		}
 	}
-	return name
+
+	parts := strings.Split(name, "_")
+	return parts[1]
 }
 
 func readRequiredStations(filePath string) ([]StationID, StationID, error) {
@@ -320,7 +325,7 @@ func buildSimplifiedGraph(requiredStations []StationID) SimplifiedGraph {
 	}
 
 	// Assign canonical IDs (pair every two abbreviations)
-	for i := 0; i < len(uniqueLineAbbrs); i++ {
+	for i := range uniqueLineAbbrs {
 		canonicalID := fmt.Sprintf("LINE_%d", i/2)
 		lineAbbrevToCanonical[uniqueLineAbbrs[i]] = canonicalID
 	}
