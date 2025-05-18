@@ -76,9 +76,9 @@ func calculateHeuristic(currentStationGlobalIdx int, currentCompactMask uint64) 
 
 	// 1. Identify unvisited required stations using the compact mask
 	var unvisitedRequiredStationIDs []StationID
-	var unvisitedRequiredGlobalIndices []int // For MST calculation if needed
+	// var unvisitedRequiredGlobalIndices []int // For MST calculation if needed
 
-	for compactBitPos := 0; compactBitPos < numCompactBits; compactBitPos++ {
+	for compactBitPos := range numCompactBits {
 		// Check if the bit for this required station is NOT set in the currentCompactMask
 		if (currentCompactMask & (uint64(1) << uint(compactBitPos))) == 0 {
 			globalIdx := requiredGlobalIndicesList[compactBitPos]
@@ -86,7 +86,7 @@ func calculateHeuristic(currentStationGlobalIdx int, currentCompactMask uint64) 
                 unvisitedRequiredStationIDs,
                 allStationNames[globalIdx],
             )
-			unvisitedRequiredGlobalIndices = append(unvisitedRequiredGlobalIndices, globalIdx)
+			// unvisitedRequiredGlobalIndices = append(unvisitedRequiredGlobalIndices, globalIdx)
 		}
 	}
 
