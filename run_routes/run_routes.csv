@@ -1,2 +1,20 @@
 POWEL, 4TH_KING, 0:06
 4TH_KING, POWEL, 0:06
+POWEL, Union, 0:02
+Union, POWEL, 0:02
+Geneva, BALPK, 0:01
+BALPK, Geneva, 0:01
+Niagra, BALPK, 0:01
+BALPK, Niagra, 0:01
+Niagra, Geneva, 0:01
+Geneva, Niagra, 0:01
+Bayshore_Sunset, Bayshore, 0:03
+Bayshore, Bayshore_Sunset, 0:03
+Cutler, Judah, 0:18
+Judah, Cutler, 0:18
+SF_ZOO, Cutler, 0:01
+Cutler, SF_ZOO, 0:01
+Judah_46th, Judah, 0:01
+Judah, Judah_46th,  0:01
+Santa Clara Center, San Jose Diridon, 0:04
+San Jose Diridon, Santa Clara Center,  0:04
