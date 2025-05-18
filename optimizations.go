@@ -67,74 +67,135 @@ func minTimesOrMax(t AbsTime) AbsTime {
 }
 
 // Calculate heuristic estimate for remaining journey time
-func calculateHeuristic(stationIdx int, visitedMask uint64) AbsTime {
-	if visitedMask == targetVisitedMask {
-		return 0 // Already visited all required stations
+func calculateHeuristic(currentStationGlobalIdx int, currentCompactMask uint64) AbsTime {
+	if numCompactBits == 0 || currentCompactMask == compactTargetMask {
+		return 0 // All required stations (if any) have been visited
 	}
 
-	currentStation := allStationNames[stationIdx]
-	unvisitedMask := targetVisitedMask &^ visitedMask
+	currentStationID := allStationNames[currentStationGlobalIdx]
 
-	// Minimum spanning tree heuristic:
-	// 1. Find minimum time from current station to any unvisited required station
-	// 2. Find minimum spanning tree of remaining unvisited required stations
+	// 1. Identify unvisited required stations using the compact mask
+	var unvisitedRequiredStationIDs []StationID
+	var unvisitedRequiredGlobalIndices []int // For MST calculation if needed
 
-	// 1. Minimum time to first unvisited station
-	minTimeToFirst := AbsTime(1<<31 - 1)
-	for i := 0; i < len(allStationNames); i++ {
-		if (unvisitedMask & (1 << uint(i))) != 0 {
-			target := allStationNames[i]
-			if minTravelTimes[currentStation][target] < minTimeToFirst {
-				minTimeToFirst = minTravelTimes[currentStation][target]
+	for compactBitPos := 0; compactBitPos < numCompactBits; compactBitPos++ {
+		// Check if the bit for this required station is NOT set in the currentCompactMask
+		if (currentCompactMask & (uint64(1) << uint(compactBitPos))) == 0 {
+			globalIdx := requiredGlobalIndicesList[compactBitPos]
+			unvisitedRequiredStationIDs = append(
+                unvisitedRequiredStationIDs,
+                allStationNames[globalIdx],
+            )
+			unvisitedRequiredGlobalIndices = append(unvisitedRequiredGlobalIndices, globalIdx)
+		}
+	}
+
+	if len(unvisitedRequiredStationIDs) == 0 {
+		// This case should ideally be caught by currentCompactMask == compactTargetMask,
+		// but as a safeguard:
+		return 0
+	}
+
+	// 2. Minimum time from current station to any unvisited required station
+	minTimeToFirstUnvisited := AbsTime(1<<31 - 1)
+	foundReachableUnvisited := false
+	for _, unvisitedReqID := range unvisitedRequiredStationIDs {
+		if _, ok := minTravelTimes[currentStationID]; !ok {
+			continue
+		}
+		if travelTime, ok := minTravelTimes[currentStationID][unvisitedReqID]; ok {
+			if travelTime < minTimeToFirstUnvisited {
+				minTimeToFirstUnvisited = travelTime
+				foundReachableUnvisited = true
 			}
 		}
 	}
 
-	// If we can't reach any remaining station, return a large value
-	if minTimeToFirst == AbsTime(1<<31-1) {
-		return AbsTime(24 * 60) // One day as penalty
+	if !foundReachableUnvisited {
+		return AbsTime(24 * 60 * numCompactBits) 
+	}
+    // If minTimeToFirstUnvisited is still max value, it means no path from current to any unvisited.
+    if minTimeToFirstUnvisited == AbsTime(1<<31 - 1) {
+         return AbsTime(24 * 60 * numCompactBits)
+    }
+
+
+	// 3. MST heuristic for the remaining unvisited required stations
+	if len(unvisitedRequiredStationIDs) <= 1 {
+		return minTimeToFirstUnvisited
 	}
 
-	// 2. Get all unvisited required stations
-	var unvisitedStations []StationID
-	for i := 0; i < len(allStationNames); i++ {
-		if (unvisitedMask & (1 << uint(i))) != 0 {
-			unvisitedStations = append(unvisitedStations, allStationNames[i])
+	// Simplified Prim's-like approach for MST cost on unvisitedRequiredStationIDs
+	mstCost := AbsTime(0)
+	// Need a set of stations included in the MST, starting with one arbitrary unvisited station.
+	// The cost is between the unvisited required stations themselves.
+	if len(unvisitedRequiredStationIDs) > 0 {
+		// `nodesForMST` are the StationIDs of the unvisited required stations
+		nodesForMST := make([]StationID, len(unvisitedRequiredStationIDs))
+		copy(nodesForMST, unvisitedRequiredStationIDs)
+
+		// visitedInMST tracks stations added to our conceptual MST of *unvisited required stations*
+		// visitedInMST := make(map[StationID]bool)
+		// Add the "closest" unvisited required station to start building the MST from.
+		// Or, more simply, just pick the first one.
+        
+        // Let's find the unvisited station that is closest to currentStationID to be the "entry point"
+        // into the MST of remaining stations. The minTimeToFirstUnvisited is the cost to get to this "entry cloud".
+        // Then, we sum the MST of the unvisitedRequiredStationIDs themselves.
+
+		if len(nodesForMST) > 0 {
+			// Initialize MST with the first node in nodesForMST
+			// This is a simplification; a full Prim/Kruskal is more robust.
+            // This greedy MST approximation is what was there before.
+            
+            // We need a set of nodes for the MST: unvisitedRequiredStationIDs
+            mstNodes := make(map[StationID]struct{})
+            for _, id := range unvisitedRequiredStationIDs {
+                mstNodes[id] = struct{}{}
+            }
+
+            if len(mstNodes) > 0 {
+                // Start MST from an arbitrary node in the set
+                var startNodeMST StationID
+                for id := range mstNodes { // get first element
+                    startNodeMST = id
+                    break
+                }
+
+                mstIncluded := make(map[StationID]bool)
+                mstIncluded[startNodeMST] = true
+                
+                for len(mstIncluded) < len(mstNodes) {
+                    minEdgeToMST := AbsTime(1<<31 - 1)
+                    var nextNodeToInclude StationID
+                    foundNextEdge := false
+
+                    for includedNodeID := range mstIncluded {
+                        for potentialNextNodeID := range mstNodes {
+                            if !mstIncluded[potentialNextNodeID] {
+                                if _, ok := minTravelTimes[includedNodeID]; !ok { continue }
+                                if travelTime, ok := minTravelTimes[includedNodeID][potentialNextNodeID]; ok {
+                                    if travelTime < minEdgeToMST {
+                                        minEdgeToMST = travelTime
+                                        nextNodeToInclude = potentialNextNodeID
+                                        foundNextEdge = true
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if !foundNextEdge || minEdgeToMST == AbsTime(1<<31-1) {
+                        // Cannot connect more nodes to the MST, graph might be partitioned
+                        // among remaining required stations. Add a large penalty for each un-added node.
+                        mstCost += AbsTime(24 * 60 * (len(mstNodes) - len(mstIncluded)))
+                        break
+                    }
+                    mstCost += minEdgeToMST
+                    mstIncluded[nextNodeToInclude] = true
+                }
+            }
 		}
 	}
-
-	// 3. Find minimum spanning tree
-	// This is a simplification - for few nodes this works fine
-	// For more nodes, you'd want to use Prim's or Kruskal's algorithm
-	if len(unvisitedStations) <= 1 {
-		return minTimeToFirst
-	}
-
-	// Simple greedy MST approximation
-	totalMSTTime := AbsTime(0)
-	visited := make(map[StationID]bool)
-	visited[unvisitedStations[0]] = true
-
-	for len(visited) < len(unvisitedStations) {
-		minEdge := AbsTime(1<<31 - 1)
-		var nextStation StationID
-
-		for src := range visited {
-			for _, dst := range unvisitedStations {
-				if !visited[dst] && minTravelTimes[src][dst] < minEdge {
-					minEdge = minTravelTimes[src][dst]
-					nextStation = dst
-				}
-			}
-		}
-
-		if minEdge == AbsTime(1<<31-1) {
-			break // No more reachable stations
-		}
-
-		visited[nextStation] = true
-		totalMSTTime += minEdge
-	}
-
-	return minTimeToFirst + totalMSTTime
+	return minTimeToFirstUnvisited + mstCost
 }

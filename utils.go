@@ -63,54 +63,49 @@ func FormatDurationHHMM(duration AbsTime) string {
 	return fmt.Sprintf("%d:%02d", h, m)
 }
 
-func FormatMaskForLog(mask uint64, currentStationIdx int, allStationNames []StationID, requiredStationIndices map[int]struct{}, targetMask uint64) string {
+func FormatMaskForLog(
+    compactMask uint64,
+    currentStationGlobalIdx int,
+    // Pass these explicitly if they are not global/package-level
+    // localAllStationNames []StationID,
+    // localNumCompactBits int,
+    // localRequiredGlobalIndicesList []int,
+) string {
 	var visitedRequiredNames []string
-	// var visitedNonRequiredNames []string 
 	numVisitedRequired := 0
-	numRequiredInTarget := 0 // Renamed for clarity
 
-	// Count total required stations in the targetMask for the denominator
-	for i := 0; i < len(allStationNames); i++ {
-		if (targetMask & (uint64(1) << uint(i))) != 0 {
-			numRequiredInTarget++
-		}
-	}
-
-
-	for i := 0; i < len(allStationNames); i++ {
-		isStationInMask := (mask & (uint64(1) << uint(i))) != 0
-		_, isRequired := requiredStationIndices[i]
-
-		if isStationInMask {
-			if isRequired {
-				visitedRequiredNames = append(visitedRequiredNames, string(allStationNames[i]))
-				numVisitedRequired++
+	for compactBitPos := 0; compactBitPos < numCompactBits; compactBitPos++ {
+		if (compactMask & (uint64(1) << uint(compactBitPos))) != 0 {
+			numVisitedRequired++
+			if compactBitPos < len(requiredGlobalIndicesList) { // Safety check
+				globalIdx := requiredGlobalIndicesList[compactBitPos]
+				if globalIdx >= 0 && globalIdx < len(allStationNames) { // Safety check
+					visitedRequiredNames = append(visitedRequiredNames, string(allStationNames[globalIdx]))
+				} else {
+					visitedRequiredNames = append(visitedRequiredNames, fmt.Sprintf("INVALID_GLOBAL_IDX(%d)_FOR_COMPACT_BIT(%d)", globalIdx, compactBitPos))
+				}
 			} else {
-				// visitedNonRequiredNames = append(visitedNonRequiredNames, string(allStationNames[i])) // Uncomment if you want to see these
-			}
+                 visitedRequiredNames = append(visitedRequiredNames, fmt.Sprintf("INVALID_COMPACT_BIT(%d)", compactBitPos))
+            }
 		}
 	}
-	sort.Strings(visitedRequiredNames) // For consistent output
+	sort.Strings(visitedRequiredNames)
 
-	currentStationName := "UNKNOWN_IDX"
-	if currentStationIdx >= 0 && currentStationIdx < len(allStationNames) {
-		currentStationName = string(allStationNames[currentStationIdx])
-	}
+	currentStationName := "UNKNOWN_STATION"
+	if currentStationGlobalIdx >= 0 && currentStationGlobalIdx < len(allStationNames) {
+		currentStationName = string(allStationNames[currentStationGlobalIdx])
+	} else if currentStationGlobalIdx != -1 { // -1 might be a sentinel for "no current station"
+        currentStationName = fmt.Sprintf("INVALID_CURRENT_IDX(%d)", currentStationGlobalIdx)
+    }
 
 
-	// Example of also showing non-required visited:
-	// return fmt.Sprintf("Mask %016x (Cur: %s [%d] | Req Visited (%d/%d): [%s] | Non-Req Visited: [%s])",
-	//  mask,
-	//  currentStationName, currentStationIdx,
-	//  numVisitedRequired, numRequiredInTarget,
-	//  strings.Join(visitedRequiredNames, ","),
-	//  strings.Join(visitedNonRequiredNames, ","), // Add this part if you uncommented its population
-	// )
-
-	return fmt.Sprintf("Mask %016x (Cur: %s [%d] | Req Visited (%d/%d): [%s])",
-		mask,
-		currentStationName, currentStationIdx,
-		numVisitedRequired, numRequiredInTarget,
+	return fmt.Sprintf("CompactMask %0*b (Cur: %s [gIdx %d] | Req Visited (%d/%d): [%s])",
+		numCompactBits, 
+		compactMask,
+		currentStationName,
+		currentStationGlobalIdx,
+		numVisitedRequired,
+		numCompactBits,
 		strings.Join(visitedRequiredNames, ","),
 	)
 }

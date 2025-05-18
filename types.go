@@ -64,5 +64,9 @@ var runRoutes []RunEdge
 var requiredStationIndices map[int]struct{}
 var targetVisitedMask uint64
 var numAllStations int
+var globalIndexToCompactBitPos map[int]int
+var requiredGlobalIndicesList []int // Sorted list of global indices of required stations
+var compactTargetMask uint64
+var numCompactBits int
 
 // var memo map[MemoKey]MemoValue
