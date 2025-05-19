@@ -1,3 +1,3 @@
 ANTOC, BERRY, DUBLIN, MILL, RICH, OAK_INTL, Gilroy, 4TH_KING, Santa_Teresa, BayPointe, Mountain_View, Winchester, Alum, Geneva, Judah, China, Bayshore_Sunset, Cutler, Niagra
-BALPK, DALY, 24ST, Capitol, San_Jose_Diridon, Bayshore, Metro/Airport, Hostetter, Lockhead, Capitol_Station, Van_ness, St_Francis_Circle, Plymouth, Harrison, Ocean_Victoria, 20th, 24th, 19th, 4th_Branan, Taraval
+DALY, 24ST, San_Jose_Diridon, Bayshore, Metro/Airport, Lockhead, Van_ness, Plymouth, Harrison, Ocean_Victoria, 20th, 24th, 19th, 4th_Branan, Taraval
 Gilroy

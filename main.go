@@ -106,7 +106,6 @@ func findFastestRoute(
 	}
 
 	numCompactBits = len(requiredGlobalIndicesList)
-	// ... (rest of numCompactBits checks and compactTargetMask setup remains the same)
 	if numCompactBits == 0 && len(inputRequiredStationsForMasking) > 0 {
 		log.Printf(
 			"Warning: No required stations from input list were found in the station data. Input: %v",
@@ -223,7 +222,7 @@ func findFastestRoute(
 				CurrentPathSegment: firstTravelSeg,
 				PathLength:         1,
 			}
-			st.Heuristic = calculateHeuristic(st.CurrentStationIdx, st.VisitedMask)
+			st.Heuristic = getOrCalculateHeuristic(st.CurrentStationIdx, st.VisitedMask)
 			heap.Push(&pq, st)
 		}
 	}
@@ -240,7 +239,7 @@ func findFastestRoute(
 		cur := heap.Pop(&pq).(*State)
 		processed++
 		pops++
-		if processed%10000 == 0 {
+		if processed%100000 == 0 {
 			log.Printf("Processed %d states. PQ size: %d. Best: %s",
 				processed, pq.Len(), FormatDurationHHMM(bestOverallDuration))
 		}
@@ -348,7 +347,7 @@ func findFastestRoute(
                     CurrentPathSegment: nextSeg, 
 					PathLength:         cur.PathLength + 1,
                 }
-				ns.Heuristic = calculateHeuristic(ns.CurrentStationIdx, ns.VisitedMask)
+				ns.Heuristic = getOrCalculateHeuristic(ns.CurrentStationIdx, ns.VisitedMask)
 				heap.Push(&pq, ns)
 			}
 		}

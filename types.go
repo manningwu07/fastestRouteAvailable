@@ -64,7 +64,7 @@ var lineSchedules []Trip
 var runRoutes []RunEdge
 var numAllStations int
 var globalIndexToCompactBitPos map[int]int
-var requiredGlobalIndicesList []int // Sorted list of global indices of required stations
+var requiredGlobalIndicesList []int 
 var compactTargetMask uint64
 var numCompactBits int
 
