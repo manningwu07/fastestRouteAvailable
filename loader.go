@@ -213,47 +213,67 @@ func deriveLineAbbrFromName(filename string) string {
 	return parts[1]
 }
 
-func readRequiredStations(filePath string) ([]StationID, StationID, error) {
+func readRequiredStations(filePath string) (
+	terminusStations []StationID,
+	mandatoryPassThroughStations []StationID,
+	startStation StationID,
+	err error,
+) {
 	file, err := os.Open(filePath)
 	if err != nil {
-		return nil, "", fmt.Errorf("open required_stations %s: %w", filePath, err)
+		return nil, nil, "", fmt.Errorf("open required_stations %s: %w", filePath, err)
 	}
 	defer file.Close()
 
-	var stations []StationID
-	var startStation StationID
 	scanner := bufio.NewScanner(file)
 	lineNum := 0
 
-	// Read required stations (first line)
+	// Read terminus stations (first line)
+	lineNum++
 	if scanner.Scan() {
-		lineNum++
 		line := strings.TrimSpace(scanner.Text())
 		if line != "" && !strings.HasPrefix(line, "#") {
 			parts := strings.Split(line, ",")
 			for _, name := range parts {
 				trimmedName := strings.TrimSpace(name)
 				if trimmedName != "" {
-					stations = append(stations, StationID(trimmedName))
+					terminusStations = append(terminusStations, StationID(trimmedName))
 				}
 			}
 		}
 	} else {
-		if err := scanner.Err(); err != nil {
-			return nil, "", fmt.Errorf("read required_stations (first line) from %s: %w", filePath, err)
+		if scanErr := scanner.Err(); scanErr != nil {
+			return nil, nil, "", fmt.Errorf("read terminus_stations (line %d) from %s: %w", lineNum, filePath, scanErr)
 		}
-		// Allow empty required stations if a start station is provided,
-		// though typical use implies required stations.
-		// Or return error if first line is mandatory and empty.
-		// For now, let's assume it can be empty if file ends.
+		// It's an error if terminus stations are expected but not found
+		return nil, nil, "", fmt.Errorf("terminus_stations line (line %d) missing or empty in %s", lineNum, filePath)
 	}
 
-	// Read start station (second line)
+	// Read mandatory pass-through stations (second line)
+	lineNum++
 	if scanner.Scan() {
-		lineNum++
 		line := strings.TrimSpace(scanner.Text())
 		if line != "" && !strings.HasPrefix(line, "#") {
-			// Expecting a single station name for the start station
+			parts := strings.Split(line, ",")
+			for _, name := range parts {
+				trimmedName := strings.TrimSpace(name)
+				if trimmedName != "" {
+					mandatoryPassThroughStations = append(mandatoryPassThroughStations, StationID(trimmedName))
+				}
+			}
+		}
+	} else {
+		if scanErr := scanner.Err(); scanErr != nil {
+			return nil, nil, "", fmt.Errorf("read mandatory_pass_through_stations (line %d) from %s: %w", lineNum, filePath, scanErr)
+		}
+		// Allow empty mandatory pass-through stations
+	}
+
+	// Read start station (third line)
+	lineNum++
+	if scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line != "" && !strings.HasPrefix(line, "#") {
 			parts := strings.Split(line, ",") // Handle if accidentally comma-separated
 			if len(parts) > 0 {
 				trimmedName := strings.TrimSpace(parts[0])
@@ -263,23 +283,24 @@ func readRequiredStations(filePath string) ([]StationID, StationID, error) {
 			}
 		}
 	} else {
-		if err := scanner.Err(); err != nil {
-			// If only one line was present, scanner.Err() might be nil.
-			// We need to check if startStation is empty.
-			// This function now expects a start station.
-			return stations, "", fmt.Errorf("read start_station (second line) from %s (line %d): %w", filePath, lineNum, errors.New("start station line missing or empty"))
+		if scanErr := scanner.Err(); scanErr != nil {
+			return nil, nil, "", fmt.Errorf("read start_station (line %d) from %s: %w", lineNum, filePath, scanErr)
 		}
 	}
 
 	if err := scanner.Err(); err != nil {
-		return nil, "", fmt.Errorf("read required_stations %s (line %d): %w", filePath, lineNum, err)
+		return nil, nil, "", fmt.Errorf("read required_stations %s (after line %d): %w", filePath, lineNum, err)
 	}
 
 	if startStation == "" {
-		return stations, "", fmt.Errorf("start station not specified or empty in %s", filePath)
+		return nil, nil, "", fmt.Errorf("start station not specified or empty in %s (expected on line %d)", filePath, lineNum)
+	}
+	if len(terminusStations) == 0 {
+		log.Printf("Warning: No terminus stations specified in %s. The route must end at a terminus station.", filePath)
+		// Depending on strictness, you might want to error here if terminus stations are always required.
 	}
 
-	return stations, startStation, nil
+	return terminusStations, mandatoryPassThroughStations, startStation, nil
 }
 
 type SimplifiedGraph struct {

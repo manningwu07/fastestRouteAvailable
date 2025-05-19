@@ -4,6 +4,8 @@ import (
 	"container/heap"
 	"fmt"
 	"log"
+	// "net/http"
+	// _ "net/http/pprof"
 	"os"
 	"path/filepath"
 	"sort"
@@ -11,33 +13,80 @@ import (
 	"time"
 )
 
-func findFastestRoute(inputRequiredStations []StationID, startStationID StationID) {
-	if len(inputRequiredStations) == 0 {
-		fmt.Println("No required stations specified.")
+func findFastestRoute(
+	terminusStationsInput []StationID,
+	mandatoryPassThroughStationsInput []StationID,
+	startStationID StationID,
+) {
+	// Create lookup maps for terminus and mandatory pass-through stations
+	isTerminusStationMap := make(map[StationID]bool)
+	for _, s := range terminusStationsInput {
+		isTerminusStationMap[s] = true
+	}
+	isMandatoryPassThroughStationMap := make(map[StationID]bool)
+	for _, s := range mandatoryPassThroughStationsInput {
+		isMandatoryPassThroughStationMap[s] = true
+	}
+
+	// Combine all unique stations that need to be visited for mask generation
+	allRequiredStationsSet := make(map[StationID]struct{})
+	for _, s := range terminusStationsInput {
+		allRequiredStationsSet[s] = struct{}{}
+	}
+	for _, s := range mandatoryPassThroughStationsInput {
+		allRequiredStationsSet[s] = struct{}{}
+	}
+	// This list will be used for building the simplified graph and the bitmask
+	inputRequiredStationsForMasking := make([]StationID, 0, len(allRequiredStationsSet))
+	for s := range allRequiredStationsSet {
+		inputRequiredStationsForMasking = append(inputRequiredStationsForMasking, s)
+	}
+	// CRITICAL: Sort for consistent bit assignment in the mask
+	sort.Slice(inputRequiredStationsForMasking, func(i, j int) bool {
+		return inputRequiredStationsForMasking[i] < inputRequiredStationsForMasking[j]
+	})
+
+	if len(inputRequiredStationsForMasking) == 0 {
+		// This check might need refinement based on whether start station alone is enough
+		// or if terminus stations are always required.
+		// For now, if onlyStartIsRequired handles the start station being a terminus.
+		log.Println("No terminus or mandatory pass-through stations specified that are part of the graph data, or list is empty.")
+		// If start station is the only goal and it's a terminus.
+		if isTerminusStationMap[startStationID] {
+			fmt.Println("Total time: 0:00")
+			fmt.Println("(Times in h:mm)")
+			fmt.Printf("%s; %s\n", AbsTime(0).FormatHHMM(), startStationID)
+			fmt.Printf("%s; %s\n", AbsTime(0).FormatHHMM(), startStationID)
+			log.Println("Start station is the only required station and is a terminus. Duration is 0.")
+			return
+		}
+		fmt.Println("No valid route: No required stations to visit or start station is not a terminus in this case.")
 		return
 	}
 
-	// Build the simplified graph
-	simplifiedGraph := buildSimplifiedGraph(inputRequiredStations)
+	// Build the simplified graph using ALL stations that need to be part of the mask
+	simplifiedGraph := buildSimplifiedGraph(inputRequiredStationsForMasking)
 
+	// ... (allSimplifiedEdgesForPrecompute and minTravelTimes precomputation remains the same,
+	//      it uses simplifiedGraph.CriticalStations which are derived from inputRequiredStationsForMasking)
 	allSimplifiedEdgesForPrecompute := []SimplifiedEdge{}
 	for _, edgesFromNode := range simplifiedGraph.AdjacencyList {
 		allSimplifiedEdgesForPrecompute = append(allSimplifiedEdgesForPrecompute, edgesFromNode...)
 	}
 
-	minTravelTimes = precomputeMinTravelTimes( // This is your OLD precomputeMinTravelTimes
-		simplifiedGraph.CriticalStations,
+	minTravelTimes = precomputeMinTravelTimes(
+		simplifiedGraph.CriticalStations, // These are derived from all unique required stations
 		allSimplifiedEdgesForPrecompute,
 	)
 
-	// 1. Identify all unique required stations and get their global indices
+
+	// 1. Identify all unique required stations (already done with inputRequiredStationsForMasking)
+	//    and get their global indices for the bitmask.
 	tempReq := make(map[StationID]struct{})
-	for _, s := range inputRequiredStations {
+	for _, s := range inputRequiredStationsForMasking { // Use the combined, unique, sorted list
 		tempReq[s] = struct{}{}
 	}
 
-	// This map still maps global index to struct{} for required stations
-	// It's useful for quick lookups if a global index is required.
 	_requiredStationGlobalIndicesSet := make(map[int]struct{})
 	for i, name := range allStationNames {
 		if _, ok := tempReq[name]; ok {
@@ -45,28 +94,25 @@ func findFastestRoute(inputRequiredStations []StationID, startStationID StationI
 		}
 	}
 
-	// 2. Create the compact mapping
-	requiredGlobalIndicesList = []int{} // Reset/initialize
+	requiredGlobalIndicesList = []int{}
 	for globalIdx := range _requiredStationGlobalIndicesSet {
 		requiredGlobalIndicesList = append(requiredGlobalIndicesList, globalIdx)
 	}
 	sort.Ints(requiredGlobalIndicesList) // CRITICAL: Sort for consistent bit assignment
 
-	globalIndexToCompactBitPos = make(map[int]int) // Reset/initialize
+	globalIndexToCompactBitPos = make(map[int]int)
 	for compactBitPos, globalIdx := range requiredGlobalIndicesList {
 		globalIndexToCompactBitPos[globalIdx] = compactBitPos
 	}
 
 	numCompactBits = len(requiredGlobalIndicesList)
-	if numCompactBits == 0 && len(inputRequiredStations) > 0 {
+	// ... (rest of numCompactBits checks and compactTargetMask setup remains the same)
+	if numCompactBits == 0 && len(inputRequiredStationsForMasking) > 0 {
 		log.Printf(
 			"Warning: No required stations from input list were found in the station data. Input: %v",
-			inputRequiredStations,
+			inputRequiredStationsForMasking,
 		)
-		// Depending on desired behavior, you might want to exit or handle this.
-		// For now, we'll proceed, and compactTargetMask will be 0.
 	}
-
 	if numCompactBits > 64 {
 		log.Fatalf(
 			"FATAL: Number of unique required stations (%d) exceeds 64, compact bitmask will not work.",
@@ -74,8 +120,7 @@ func findFastestRoute(inputRequiredStations []StationID, startStationID StationI
 		)
 		return
 	}
-
-	compactTargetMask = 0 // Reset/initialize
+	compactTargetMask = 0
 	if numCompactBits > 0 {
 		compactTargetMask = (uint64(1) << uint(numCompactBits)) - 1
 	}
@@ -161,6 +206,7 @@ func findFastestRoute(inputRequiredStations []StationID, startStationID StationI
             }
 
             firstTravelSeg := &PathSegment{
+				IsStart:         false,
                 FromStation:     edge.FromStation, // This is startStationID
                 ToStation:       edge.ToStation,
                 LineAbbr:        edge.LineAbbr,
@@ -200,7 +246,6 @@ func findFastestRoute(inputRequiredStations []StationID, startStationID StationI
 		}
 
 		g := cur.CurrentTime - cur.JourneyStartTime
-		// prune by best
 		if bestOverallDuration < AbsTime(1<<31-1) && g >= bestOverallDuration {
 			continue
 		}
@@ -221,21 +266,34 @@ func findFastestRoute(inputRequiredStations []StationID, startStationID StationI
 
 		// goal?
 		if cur.VisitedMask == compactTargetMask {
-            if g < bestOverallDuration {
-                bestOverallDuration = g
-                bestFinalPathSegment = cur.CurrentPathSegment // Store the tail of this new best path
-                log.Printf("New best! %s. Path ends with segment to %s.", // Path length needs reconstruction
-                    FormatDurationHHMM(g), cur.CurrentPathSegment.ToStation)
-            }
-            continue
-        }
+			currentStationName := allStationNames[cur.CurrentStationIdx]
+			if isTerminusStationMap[currentStationName] { // NEW: Must end at a terminus station
+				if g < bestOverallDuration {
+					bestOverallDuration = g
+					bestFinalPathSegment = cur.CurrentPathSegment
+					log.Printf("New best! %s. Path ends at terminus %s.",
+						FormatDurationHHMM(g), currentStationName)
+				}
+			} else {
+				// All stations visited, but not at a terminus. This path is not a valid solution.
+				log.Printf("Debug: Path met mask %0*b at %s (not a terminus). Duration %s. Skipping.", numCompactBits, cur.VisitedMask, currentStationName, FormatDurationHHMM(g))
+			}
+			continue // Continue whether it's a new best or not, or not a terminus
+		}
 
 		curID := allStationNames[cur.CurrentStationIdx]
 		now := cur.CurrentTime
-		isFirstHop := (cur.JourneyStartTime < 0)
 
 		if edgesFromCur, ok := simplifiedGraph.AdjacencyList[curID]; ok {
 			for _, edge := range edgesFromCur {
+				if isMandatoryPassThroughStationMap[curID] &&
+					cur.CurrentPathSegment != nil &&
+					!cur.CurrentPathSegment.IsStart && /* Not the conceptual start segment */
+					edge.ToStation == cur.CurrentPathSegment.FromStation && /* Going back to previous */
+					edge.LineAbbr != "RUN" { /* On any train line (not a walk/run) */
+					continue // Skip this edge, effectively disallowing the backtrack
+				}
+
 				var depart, arrive AbsTime
 				if edge.LineAbbr == "RUN" {
 					// always available, zero wait
@@ -250,17 +308,14 @@ func findFastestRoute(inputRequiredStations []StationID, startStationID StationI
 				}
 
 				js := cur.JourneyStartTime
-				if isFirstHop {
-					js = depart
-				}
 
 				// same visited‐mask / best‐so‐far pruning as before
 				nextStationGlobalIdx := stationNameToIndex[edge.ToStation]
-				newCompactMask := cur.VisitedMask // Start with current compact mask
+				newCompactMask := cur.VisitedMask
 				if compactBitPos, isReq := globalIndexToCompactBitPos[nextStationGlobalIdx]; isReq {
 					newCompactMask |= (uint64(1) << uint(compactBitPos))
 				}
-				newG := arrive - cur.JourneyStartTime
+				newG := arrive - cur.JourneyStartTime 
 				if bestOverallDuration < AbsTime(1<<31-1) && newG >= bestOverallDuration {
 					continue
 				}
@@ -400,19 +455,17 @@ func main() {
 
 	// read required stations
 	reqFile := "required_stations.txt"
-	reqStations, startStationID, err := readRequiredStations(reqFile)
+	terminusStations, mandatoryPassThroughStations, startStationID, err := readRequiredStations(reqFile)
 	if err != nil {
 		log.Fatalf("read required stations file %s: %v", reqFile, err)
 	}
-	if len(reqStations) == 0 {
-		log.Printf("Warning: no required stations specified in %s, but continuing with start station.", reqFile)
-		// Or log.Fatalf if required stations are mandatory for your use case
-	}
+	log.Printf("Terminus stations: %v", terminusStations)
+	log.Printf("Mandatory pass-through stations: %v", mandatoryPassThroughStations)
+	log.Printf("Starting station: %s", startStationID)
+	
 	if _, ok := stationNameToIndex[startStationID]; !ok {
 		log.Fatalf("The specified start station '%s' is not a known station.", startStationID)
 	}
-	log.Printf("Required stations: %v", reqStations)
-	log.Printf("Starting station: %s", startStationID)
 
 	for _, r := range runRoutes {
 		for _, s := range []StationID{r.FromStation, r.ToStation} {
@@ -424,8 +477,22 @@ func main() {
 		}
 	}
 
+	// go func() {
+	// 	// Default pprof endpoints are registered on the DefaultServeMux.
+	// 	// You can choose any port that's not in use. 6060 is common for pprof.
+	// 	log.Println("Starting pprof HTTP server on :6060")
+	// 	log.Println("  Visit http://localhost:6060/debug/pprof/ for available profiles.")
+	// 	log.Println("  To get a 30-second CPU profile: go tool pprof http://localhost:6060/debug/pprof/profile?seconds=30")
+	// 	log.Println("  To get a heap profile: go tool pprof http://localhost:6060/debug/pprof/heap")
+		
+	// 	err := http.ListenAndServe("localhost:6060", nil) // nil uses DefaultServeMux
+	// 	if err != nil {
+	// 		log.Fatalf("pprof server failed to start: %v", err)
+	// 	}
+	// }()
+
 	start := time.Now()
-	findFastestRoute(reqStations, startStationID)
+	findFastestRoute(terminusStations, mandatoryPassThroughStations, startStationID)
 	log.Printf("Elapsed time: %s", time.Since(start))
 }
 
