@@ -25,7 +25,8 @@ type RunEdge struct {
 type State struct {
 	CurrentTime       AbsTime
 	CurrentStationIdx int
-	VisitedMask       uint64
+	TerminusMask       uint64
+	MandatoryMask      uint64
 	JourneyStartTime  AbsTime
 	CurrentPathSegment *PathSegment
 	PathLength         int
@@ -47,7 +48,8 @@ type PathSegment struct {
 // MemoKey for memoization table
 type MemoKey struct {
 	StationIdx  int
-	VisitedMask uint64
+	TerminusMask uint64
+	MandatoryMask      uint64
 	TimeRange   int
 }
 
@@ -67,5 +69,8 @@ var globalIndexToCompactBitPos map[int]int
 var requiredGlobalIndicesList []int 
 var compactTargetMask uint64
 var numCompactBits int
+var mandatoryGlobalIndicesList []int
+var mandatoryIndexToBitPos    map[int]int
+var mandatoryTargetMask        uint64
 
 // var memo map[MemoKey]MemoValue

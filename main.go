@@ -28,44 +28,27 @@ func findFastestRoute(
 		isMandatoryPassThroughStationMap[s] = true
 	}
 
-	// Combine all unique stations that need to be visited for mask generation
-	allRequiredStationsSet := make(map[StationID]struct{})
-	for _, s := range terminusStationsInput {
-		allRequiredStationsSet[s] = struct{}{}
-	}
-	for _, s := range mandatoryPassThroughStationsInput {
-		allRequiredStationsSet[s] = struct{}{}
-	}
-	// This list will be used for building the simplified graph and the bitmask
-	inputRequiredStationsForMasking := make([]StationID, 0, len(allRequiredStationsSet))
-	for s := range allRequiredStationsSet {
-		inputRequiredStationsForMasking = append(inputRequiredStationsForMasking, s)
-	}
-	// CRITICAL: Sort for consistent bit assignment in the mask
-	sort.Slice(inputRequiredStationsForMasking, func(i, j int) bool {
-		return inputRequiredStationsForMasking[i] < inputRequiredStationsForMasking[j]
-	})
+	graphStations := append([]StationID{}, terminusStationsInput...)
+	graphStations = append(graphStations, mandatoryPassThroughStationsInput...)
+	simplifiedGraph := buildSimplifiedGraph(graphStations)
 
-	if len(inputRequiredStationsForMasking) == 0 {
-		// This check might need refinement based on whether start station alone is enough
-		// or if terminus stations are always required.
-		// For now, if onlyStartIsRequired handles the start station being a terminus.
-		log.Println("No terminus or mandatory pass-through stations specified that are part of the graph data, or list is empty.")
-		// If start station is the only goal and it's a terminus.
-		if isTerminusStationMap[startStationID] {
-			fmt.Println("Total time: 0:00")
-			fmt.Println("(Times in h:mm)")
-			fmt.Printf("%s; %s\n", AbsTime(0).FormatHHMM(), startStationID)
-			fmt.Printf("%s; %s\n", AbsTime(0).FormatHHMM(), startStationID)
-			log.Println("Start station is the only required station and is a terminus. Duration is 0.")
-			return
+	mandatoryIndexToBitPos = make(map[int]int)
+	mandatoryGlobalIndicesList = nil
+	for globalIdx, name := range allStationNames {
+		if isMandatoryPassThroughStationMap[name] {
+			mandatoryGlobalIndicesList = append(mandatoryGlobalIndicesList, globalIdx)
 		}
-		fmt.Println("No valid route: No required stations to visit or start station is not a terminus in this case.")
-		return
 	}
-
-	// Build the simplified graph using ALL stations that need to be part of the mask
-	simplifiedGraph := buildSimplifiedGraph(inputRequiredStationsForMasking)
+	sort.Ints(mandatoryGlobalIndicesList)
+	for bitPos, globalIdx := range mandatoryGlobalIndicesList {
+		mandatoryIndexToBitPos[globalIdx] = bitPos
+	}
+	if len(mandatoryGlobalIndicesList) > 64 {
+		log.Fatalf("too many mandatory stations: %d", len(mandatoryGlobalIndicesList))
+	}
+	if len(mandatoryGlobalIndicesList) > 0 {
+		mandatoryTargetMask = (uint64(1) << uint(len(mandatoryGlobalIndicesList))) - 1
+	}
 
 	// ... (allSimplifiedEdgesForPrecompute and minTravelTimes precomputation remains the same,
 	//      it uses simplifiedGraph.CriticalStations which are derived from inputRequiredStationsForMasking)
@@ -79,11 +62,10 @@ func findFastestRoute(
 		allSimplifiedEdgesForPrecompute,
 	)
 
-
 	// 1. Identify all unique required stations (already done with inputRequiredStationsForMasking)
 	//    and get their global indices for the bitmask.
-	tempReq := make(map[StationID]struct{})
-	for _, s := range inputRequiredStationsForMasking { // Use the combined, unique, sorted list
+	tempReq := make(map[StationID]struct{}, len(graphStations))
+	for _, s := range graphStations {
 		tempReq[s] = struct{}{}
 	}
 
@@ -106,10 +88,10 @@ func findFastestRoute(
 	}
 
 	numCompactBits = len(requiredGlobalIndicesList)
-	if numCompactBits == 0 && len(inputRequiredStationsForMasking) > 0 {
+	if numCompactBits == 0 && len(graphStations) > 0 {
 		log.Printf(
 			"Warning: No required stations from input list were found in the station data. Input: %v",
-			inputRequiredStationsForMasking,
+			graphStations,
 		)
 	}
 	if numCompactBits > 64 {
@@ -134,7 +116,7 @@ func findFastestRoute(
 		)
 	}
 	log.Printf("Compact Target Mask: %0*b", numCompactBits, compactTargetMask)
-	// --- END REPLACEMENT OF targetVisitedMask and requiredStationIndices SETUP ---
+	// --- END REPLACEMENT OF targetTerminusMask and requiredStationIndices SETUP ---
 
 	startStationIdx, startStationExistsInAll := stationNameToIndex[startStationID]
 	if !startStationExistsInAll {
@@ -186,43 +168,52 @@ func findFastestRoute(
 				continue
 			}
 
-			currentCompactMask := uint64(0)
-			if cbPos, isReq := globalIndexToCompactBitPos[startStationIdx]; isReq {
-				currentCompactMask |= (uint64(1) << uint(cbPos))
+			termMask := uint64(0)
+			if cb, ok := globalIndexToCompactBitPos[startStationIdx]; ok {
+				termMask |= 1 << uint(cb)
 			}
-			if cbPos, isReq := globalIndexToCompactBitPos[toIdx]; isReq {
-				currentCompactMask |= (uint64(1) << uint(cbPos))
+			if cb, ok := globalIndexToCompactBitPos[toIdx]; ok {
+				termMask |= 1 << uint(cb)
+			}
+
+			mandMask := uint64(0)
+			if mb, ok := mandatoryIndexToBitPos[startStationIdx]; ok {
+				mandMask |= 1 << uint(mb)
+			}
+			if mb, ok := mandatoryIndexToBitPos[toIdx]; ok {
+				mandMask |= 1 << uint(mb)
 			}
 
 			journeyStartTimeForThisPath := edge.DepartureTime
 			conceptualStartSeg := &PathSegment{
-                IsStart:         true,
-                FromStation:     startStationID,
-                ToStation:       startStationID, // Stays at start initially
-                DepartTime:      journeyStartTimeForThisPath,
-                ArriveTime:      journeyStartTimeForThisPath,
-                PreviousSegment: nil,
-            }
+				IsStart:         true,
+				FromStation:     startStationID,
+				ToStation:       startStationID, // Stays at start initially
+				DepartTime:      journeyStartTimeForThisPath,
+				ArriveTime:      journeyStartTimeForThisPath,
+				PreviousSegment: nil,
+			}
 
-            firstTravelSeg := &PathSegment{
+			firstTravelSeg := &PathSegment{
 				IsStart:         false,
-                FromStation:     edge.FromStation, // This is startStationID
-                ToStation:       edge.ToStation,
-                LineAbbr:        edge.LineAbbr,
-                DepartTime:      edge.DepartureTime,
-                ArriveTime:      edge.ArrivalTime,
-                PreviousSegment: conceptualStartSeg, // Link to conceptual start
-            }
+				FromStation:     edge.FromStation, // This is startStationID
+				ToStation:       edge.ToStation,
+				LineAbbr:        edge.LineAbbr,
+				DepartTime:      edge.DepartureTime,
+				ArriveTime:      edge.ArrivalTime,
+				PreviousSegment: conceptualStartSeg, // Link to conceptual start
+			}
 
 			st := &State{
-				CurrentTime:       edge.ArrivalTime,
-				CurrentStationIdx: toIdx,
-				VisitedMask:       currentCompactMask,
-				JourneyStartTime:  journeyStartTimeForThisPath,
+				CurrentTime:        edge.ArrivalTime,
+				CurrentStationIdx:  toIdx,
+				TerminusMask:       termMask,
+				MandatoryMask:      mandMask,
+				JourneyStartTime:   journeyStartTimeForThisPath,
 				CurrentPathSegment: firstTravelSeg,
 				PathLength:         1,
 			}
-			st.Heuristic = getOrCalculateHeuristic(st.CurrentStationIdx, st.VisitedMask)
+			st.Heuristic = getOrCalculateHeuristic(st.CurrentStationIdx, st.TerminusMask, st.MandatoryMask)
 			heap.Push(&pq, st)
 		}
 	}
@@ -252,9 +243,9 @@ func findFastestRoute(
 		// time-bucket for memo
 		tb := int(cur.CurrentTime%(24*60)) / 10
 		key := MemoKey{
-			StationIdx:  cur.CurrentStationIdx,
-			VisitedMask: cur.VisitedMask,
-			TimeRange:   tb,
+			StationIdx:   cur.CurrentStationIdx,
+			TerminusMask: cur.TerminusMask,
+			TimeRange:    tb,
 		}
 		if mv, ok := memo[key]; ok {
 			if g >= mv.MinDurationSoFar {
@@ -264,7 +255,8 @@ func findFastestRoute(
 		memo[key] = MemoValue{MinDurationSoFar: g, CurrentTimeAtMinDuration: cur.CurrentTime}
 
 		// goal?
-		if cur.VisitedMask == compactTargetMask {
+		if cur.TerminusMask == compactTargetMask &&
+			cur.MandatoryMask == mandatoryTargetMask {
 			currentStationName := allStationNames[cur.CurrentStationIdx]
 			if isTerminusStationMap[currentStationName] { // NEW: Must end at a terminus station
 				if g < bestOverallDuration {
@@ -275,7 +267,7 @@ func findFastestRoute(
 				}
 			} else {
 				// All stations visited, but not at a terminus. This path is not a valid solution.
-				log.Printf("Debug: Path met mask %0*b at %s (not a terminus). Duration %s. Skipping.", numCompactBits, cur.VisitedMask, currentStationName, FormatDurationHHMM(g))
+				log.Printf("Debug: Path met mask %0*b at %s (not a terminus). Duration %s. Skipping.", numCompactBits, cur.TerminusMask, currentStationName, FormatDurationHHMM(g))
 			}
 			continue // Continue whether it's a new best or not, or not a terminus
 		}
@@ -287,10 +279,8 @@ func findFastestRoute(
 			for _, edge := range edgesFromCur {
 				if isMandatoryPassThroughStationMap[curID] &&
 					cur.CurrentPathSegment != nil &&
-					!cur.CurrentPathSegment.IsStart && /* Not the conceptual start segment */
-					edge.ToStation == cur.CurrentPathSegment.FromStation && /* Going back to previous */
-					edge.LineAbbr != "RUN" { /* On any train line (not a walk/run) */
-					continue // Skip this edge, effectively disallowing the backtrack
+					edge.ToStation == cur.CurrentPathSegment.FromStation {
+					continue
 				}
 
 				var depart, arrive AbsTime
@@ -306,23 +296,27 @@ func findFastestRoute(
 					arrive = edge.ArrivalTime
 				}
 
-				js := cur.JourneyStartTime
-
 				// same visited‐mask / best‐so‐far pruning as before
-				nextStationGlobalIdx := stationNameToIndex[edge.ToStation]
-				newCompactMask := cur.VisitedMask
-				if compactBitPos, isReq := globalIndexToCompactBitPos[nextStationGlobalIdx]; isReq {
-					newCompactMask |= (uint64(1) << uint(compactBitPos))
+				nextIdx := stationNameToIndex[edge.ToStation]
+				newTermMask := cur.TerminusMask
+				if cb, ok := globalIndexToCompactBitPos[nextIdx]; ok {
+					newTermMask |= 1 << uint(cb)
 				}
-				newG := arrive - cur.JourneyStartTime 
+				newMandMask := cur.MandatoryMask
+				if mb, ok := mandatoryIndexToBitPos[nextIdx]; ok {
+					newMandMask |= 1 << uint(mb)
+				}
+
+				newG := arrive - cur.JourneyStartTime
 				if bestOverallDuration < AbsTime(1<<31-1) && newG >= bestOverallDuration {
 					continue
 				}
 				tb2 := int(arrive%(24*60)) / 10
 				key2 := MemoKey{
-					StationIdx:  nextStationGlobalIdx,
-					VisitedMask: newCompactMask,
-					TimeRange:   tb2,
+					StationIdx:    nextIdx,
+					TerminusMask:  newTermMask,
+					MandatoryMask: newMandMask,
+					TimeRange:     tb2,
 				}
 				if mv, ok := memo[key2]; ok && newG >= mv.MinDurationSoFar {
 					continue
@@ -330,24 +324,25 @@ func findFastestRoute(
 
 				// build the new PathSegment (with "RUN" as LineAbbr)
 				nextSeg := &PathSegment{
-                    FromStation:     curID, // current station
-                    ToStation:       edge.ToStation,
-                    LineAbbr:        edge.LineAbbr,
-                    DepartTime:      depart,
-                    ArriveTime:      arrive,
-                    PreviousSegment: cur.CurrentPathSegment, // Link to the end of the current path
-                }
+					FromStation:     curID, // current station
+					ToStation:       edge.ToStation,
+					LineAbbr:        edge.LineAbbr,
+					DepartTime:      depart,
+					ArriveTime:      arrive,
+					PreviousSegment: cur.CurrentPathSegment, // Link to the end of the current path
+				}
 
 				// push new state
 				ns := &State{
-                    CurrentTime:        arrive,
-                    CurrentStationIdx:  nextStationGlobalIdx,
-                    VisitedMask:        newCompactMask,
-                    JourneyStartTime:   js,
-                    CurrentPathSegment: nextSeg, 
+					CurrentTime:        arrive,
+					CurrentStationIdx:  nextIdx,
+					TerminusMask:       newTermMask,
+					MandatoryMask:      newMandMask,
+					JourneyStartTime:   cur.JourneyStartTime,
+					CurrentPathSegment: nextSeg,
 					PathLength:         cur.PathLength + 1,
-                }
-				ns.Heuristic = getOrCalculateHeuristic(ns.CurrentStationIdx, ns.VisitedMask)
+				}
+				ns.Heuristic = getOrCalculateHeuristic(ns.CurrentStationIdx, ns.TerminusMask, ns.MandatoryMask)
 				heap.Push(&pq, ns)
 			}
 		}
@@ -364,67 +359,66 @@ func findFastestRoute(
 	}
 
 	if bestFinalPathSegment == nil { // Changed from bestOverallPath == nil
-        fmt.Println("No route found.")
-        return
-    }
+		fmt.Println("No route found.")
+		return
+	}
 
-    // Reconstruct the best path into a slice for printing
-    var reconstructedPath []PathSegment
-    pathWalker := bestFinalPathSegment
-    for pathWalker != nil {
-        // Prepend to get the path in the correct order
-        reconstructedPath = append([]PathSegment{*pathWalker}, reconstructedPath...)
-        pathWalker = pathWalker.PreviousSegment
-    }
-    // The `reconstructedPath` now holds the segments from start to end.
-    // The very first segment might be your "conceptualStartSeg" if you used it.
+	// Reconstruct the best path into a slice for printing
+	var reconstructedPath []PathSegment
+	pathWalker := bestFinalPathSegment
+	for pathWalker != nil {
+		// Prepend to get the path in the correct order
+		reconstructedPath = append([]PathSegment{*pathWalker}, reconstructedPath...)
+		pathWalker = pathWalker.PreviousSegment
+	}
+	// The `reconstructedPath` now holds the segments from start to end.
+	// The very first segment might be your "conceptualStartSeg" if you used it.
 
-    if len(reconstructedPath) == 0 { // Should not happen if bestFinalPathSegment was not nil
-        fmt.Println("Error: Path reconstruction failed.")
-        return
-    }
-    
-    // Adjust start/end time based on the reconstructed path
-    // The first segment in reconstructedPath is the "conceptual start" if you kept it.
-    // The actual travel starts from the second segment if so.
-    // Or, if conceptualStartSeg.IsStart is true, use its DepartTime.
-    // The last segment's ArriveTime is the end.
+	if len(reconstructedPath) == 0 { // Should not happen if bestFinalPathSegment was not nil
+		fmt.Println("Error: Path reconstruction failed.")
+		return
+	}
 
-    var journeyActualStartTime AbsTime
-    if reconstructedPath[0].IsStart { // Assuming conceptualStartSeg has IsStart = true
-        journeyActualStartTime = reconstructedPath[0].DepartTime
-    } else if len(reconstructedPath) > 0 { // Fallback if no IsStart segment
-        journeyActualStartTime = reconstructedPath[0].DepartTime
-    }
+	// Adjust start/end time based on the reconstructed path
+	// The first segment in reconstructedPath is the "conceptual start" if you kept it.
+	// The actual travel starts from the second segment if so.
+	// Or, if conceptualStartSeg.IsStart is true, use its DepartTime.
+	// The last segment's ArriveTime is the end.
 
+	var journeyActualStartTime AbsTime
+	if reconstructedPath[0].IsStart { // Assuming conceptualStartSeg has IsStart = true
+		journeyActualStartTime = reconstructedPath[0].DepartTime
+	} else if len(reconstructedPath) > 0 { // Fallback if no IsStart segment
+		journeyActualStartTime = reconstructedPath[0].DepartTime
+	}
 
-    finalArrivalTime := reconstructedPath[len(reconstructedPath)-1].ArriveTime
-    fmt.Printf("Total time: %s\n", FormatDurationHHMM(finalArrivalTime-journeyActualStartTime))
-    fmt.Println("(Times in h:mm)")
+	finalArrivalTime := reconstructedPath[len(reconstructedPath)-1].ArriveTime
+	fmt.Printf("Total time: %s\n", FormatDurationHHMM(finalArrivalTime-journeyActualStartTime))
+	fmt.Println("(Times in h:mm)")
 
-    for i, seg := range reconstructedPath {
-        // If the first segment is the conceptual start, you might want to print it differently
-        // or skip it if it just represents being at the start station at departure time.
-        if seg.IsStart && seg.FromStation == seg.ToStation { // This is the conceptual start
-             fmt.Printf("%s; %s (Journey Begins)\n", seg.DepartTime.FormatHHMM(), seg.FromStation)
-        } else {
-            // This is an actual travel segment
-            fmt.Printf("%s > %s; %s > %s (%s)\n",
-                seg.DepartTime.FormatHHMM(),
-                seg.ArriveTime.FormatHHMM(),
-                seg.FromStation, seg.ToStation, seg.LineAbbr)
-        }
+	for i, seg := range reconstructedPath {
+		// If the first segment is the conceptual start, you might want to print it differently
+		// or skip it if it just represents being at the start station at departure time.
+		if seg.IsStart && seg.FromStation == seg.ToStation { // This is the conceptual start
+			fmt.Printf("%s; %s (Journey Begins)\n", seg.DepartTime.FormatHHMM(), seg.FromStation)
+		} else {
+			// This is an actual travel segment
+			fmt.Printf("%s > %s; %s > %s (%s)\n",
+				seg.DepartTime.FormatHHMM(),
+				seg.ArriveTime.FormatHHMM(),
+				seg.FromStation, seg.ToStation, seg.LineAbbr)
+		}
 
-        // Print arrival at the final destination station
-        if i == len(reconstructedPath)-1 && !(seg.IsStart && seg.FromStation == seg.ToStation) {
-             fmt.Printf("%s; %s (Journey Ends)\n",
-                seg.ArriveTime.FormatHHMM(), seg.ToStation)
-        } else if i == len(reconstructedPath)-1 && (seg.IsStart && seg.FromStation == seg.ToStation && len(reconstructedPath) == 1) {
-            // Case: Only the conceptual start segment exists (e.g., onlyStartIsRequired)
-            // This case is handled earlier, but as a safeguard for printing:
-            fmt.Printf("%s; %s (Journey Ends at Start)\n", seg.ArriveTime.FormatHHMM(), seg.ToStation);
-        }
-    }
+		// Print arrival at the final destination station
+		if i == len(reconstructedPath)-1 && !(seg.IsStart && seg.FromStation == seg.ToStation) {
+			fmt.Printf("%s; %s (Journey Ends)\n",
+				seg.ArriveTime.FormatHHMM(), seg.ToStation)
+		} else if i == len(reconstructedPath)-1 && (seg.IsStart && seg.FromStation == seg.ToStation && len(reconstructedPath) == 1) {
+			// Case: Only the conceptual start segment exists (e.g., onlyStartIsRequired)
+			// This case is handled earlier, but as a safeguard for printing:
+			fmt.Printf("%s; %s (Journey Ends at Start)\n", seg.ArriveTime.FormatHHMM(), seg.ToStation)
+		}
+	}
 }
 
 func main() {
@@ -461,7 +455,7 @@ func main() {
 	log.Printf("Terminus stations: %v", terminusStations)
 	log.Printf("Mandatory pass-through stations: %v", mandatoryPassThroughStations)
 	log.Printf("Starting station: %s", startStationID)
-	
+
 	if _, ok := stationNameToIndex[startStationID]; !ok {
 		log.Fatalf("The specified start station '%s' is not a known station.", startStationID)
 	}
@@ -475,24 +469,19 @@ func main() {
 			}
 		}
 	}
+	useOriginalAStar := true // Set to true to run the old one
+	use2Opt := false
 
-	// go func() {
-	// 	// Default pprof endpoints are registered on the DefaultServeMux.
-	// 	// You can choose any port that's not in use. 6060 is common for pprof.
-	// 	log.Println("Starting pprof HTTP server on :6060")
-	// 	log.Println("  Visit http://localhost:6060/debug/pprof/ for available profiles.")
-	// 	log.Println("  To get a 30-second CPU profile: go tool pprof http://localhost:6060/debug/pprof/profile?seconds=30")
-	// 	log.Println("  To get a heap profile: go tool pprof http://localhost:6060/debug/pprof/heap")
-		
-	// 	err := http.ListenAndServe("localhost:6060", nil) // nil uses DefaultServeMux
-	// 	if err != nil {
-	// 		log.Fatalf("pprof server failed to start: %v", err)
-	// 	}
-	// }()
+	if useOriginalAStar {
+		start := time.Now()
+		findFastestRoute(terminusStations, mandatoryPassThroughStations, startStationID)
+		log.Printf("Elapsed time: %s", time.Since(start))
+	} else if use2Opt {
+		start := time.Now()
+		findFastestRouteWith2Opt(terminusStations, mandatoryPassThroughStations, startStationID, 100, 500)
+		log.Printf("Elapsed time: %s", time.Since(start))
+	}
 
-	start := time.Now()
-	findFastestRoute(terminusStations, mandatoryPassThroughStations, startStationID)
-	log.Printf("Elapsed time: %s", time.Since(start))
 }
 
 // loadDir loads every .csv in dir via the provided loader

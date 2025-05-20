@@ -16,17 +16,21 @@ func (pq PriorityQueue) Less(i, j int) bool {
         return fi < fj
     }
 
-    // If estimated costs are equal, prefer paths that have visited more required stations.
-    // pq[x].VisitedMask is now the compact mask. bits.OnesCount64 directly gives the
-    // number of visited required stations.
-    bi := bits.OnesCount64(pq[i].VisitedMask)
-    bj := bits.OnesCount64(pq[j].VisitedMask)
-
-    if bi != bj {
-        return bi > bj // More visited required stations is better
+    // prefer more terminus-stations visited
+    biTerm := bits.OnesCount64(pq[i].TerminusMask)
+    bjTerm := bits.OnesCount64(pq[j].TerminusMask)
+    if biTerm != bjTerm {
+        return biTerm > bjTerm
     }
 
-	return pq[i].PathLength < pq[j].PathLength
+    // then prefer more mandatory-stations visited
+    biMand := bits.OnesCount64(pq[i].MandatoryMask)
+    bjMand := bits.OnesCount64(pq[j].MandatoryMask)
+    if biMand != bjMand {
+        return biMand > bjMand
+    }
+
+    return pq[i].PathLength < pq[j].PathLength
 }
 
 

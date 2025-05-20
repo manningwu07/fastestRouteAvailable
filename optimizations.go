@@ -10,8 +10,8 @@ var useBeam bool = true
 // var useBeam bool = false
 
 const (
-	maxBeamWidth   = 50000
-	pruneThreshold = 100000
+	maxBeamWidth   = 10000
+	pruneThreshold = 25000
 	pruneEveryPops = 1000
 )
 
@@ -66,163 +66,104 @@ func minTimesOrMax(t AbsTime) AbsTime {
 	return t
 }
 
-// Calculate heuristic estimate for remaining journey time
-func calculateHeuristic(currentStationGlobalIdx int, currentCompactMask uint64) AbsTime {
-	if numCompactBits == 0 || currentCompactMask == compactTargetMask {
-		return 0 // All required stations (if any) have been visited
-	}
+// calculateHeuristic builds an MST over {current} ∪ unvisited termini
+// to connect them is via dead-ends.
+func calculateHeuristic(
+	currentStationGlobalIdx int,
+	terminusMask uint64,
+	mandatoryMask uint64,
+) AbsTime {
+	// 1) build list of unvisited required stations
+	var reqIDs []StationID
+	curID := allStationNames[currentStationGlobalIdx]
 
-	currentStationID := allStationNames[currentStationGlobalIdx]
-
-	// 1. Identify unvisited required stations using the compact mask
-	var unvisitedRequiredStationIDs []StationID
-	// var unvisitedRequiredGlobalIndices []int // For MST calculation if needed
-
-	for compactBitPos := range numCompactBits {
-		// Check if the bit for this required station is NOT set in the currentCompactMask
-		if (currentCompactMask & (uint64(1) << uint(compactBitPos))) == 0 {
-			globalIdx := requiredGlobalIndicesList[compactBitPos]
-			unvisitedRequiredStationIDs = append(
-				unvisitedRequiredStationIDs,
-				allStationNames[globalIdx],
-			)
-			// unvisitedRequiredGlobalIndices = append(unvisitedRequiredGlobalIndices, globalIdx)
+	// unvisited termini
+	for bit := 0; bit < numCompactBits; bit++ {
+		if (terminusMask & (1 << uint(bit))) == 0 {
+			gi := requiredGlobalIndicesList[bit]
+			reqIDs = append(reqIDs, allStationNames[gi])
 		}
 	}
-
-	if len(unvisitedRequiredStationIDs) == 0 {
-		// This case should ideally be caught by currentCompactMask == compactTargetMask,
-		// but as a safeguard:
+	// unvisited mandatory
+	for bit := 0; bit < len(mandatoryGlobalIndicesList); bit++ {
+		if (mandatoryMask & (1 << uint(bit))) == 0 {
+			gi := mandatoryGlobalIndicesList[bit]
+			reqIDs = append(reqIDs, allStationNames[gi])
+		}
+	}
+	if len(reqIDs) == 0 {
+		// nothing left to force
 		return 0
 	}
 
-	// 2. Minimum time from current station to any unvisited required station
-	minTimeToFirstUnvisited := AbsTime(1<<31 - 1)
-	foundReachableUnvisited := false
-	for _, unvisitedReqID := range unvisitedRequiredStationIDs {
-		if _, ok := minTravelTimes[currentStationID]; !ok {
-			continue
-		}
-		if travelTime, ok := minTravelTimes[currentStationID][unvisitedReqID]; ok {
-			if travelTime < minTimeToFirstUnvisited {
-				minTimeToFirstUnvisited = travelTime
-				foundReachableUnvisited = true
+	// 2) run Prim's MST over nodes = { curID } ∪ reqIDs
+	const inf = AbsTime(1<<31 - 1)
+	nodes := make([]StationID, 0, len(reqIDs)+1)
+	nodes = append(nodes, curID)
+	nodes = append(nodes, reqIDs...)
+
+	// bestEdge[s] = cheapest edge to connect s into the growing MST
+	bestEdge := make(map[StationID]AbsTime, len(nodes))
+	inMST := make(map[StationID]bool, len(nodes))
+	for _, s := range nodes {
+		bestEdge[s] = inf
+	}
+	bestEdge[curID] = 0
+
+	total := AbsTime(0)
+	for i := 0; i < len(nodes); i++ {
+		// pick the cheapest next node u
+		u, w := StationID(""), inf
+		for _, s := range nodes {
+			if !inMST[s] && bestEdge[s] < w {
+				w, u = bestEdge[s], s
 			}
 		}
-	}
-
-	if !foundReachableUnvisited {
-		return AbsTime(24 * 60 * numCompactBits)
-	}
-	// If minTimeToFirstUnvisited is still max value, it means no path from current to any unvisited.
-	if minTimeToFirstUnvisited == AbsTime(1<<31-1) {
-		return AbsTime(24 * 60 * numCompactBits)
-	}
-
-	// 3. MST heuristic for the remaining unvisited required stations
-	if len(unvisitedRequiredStationIDs) <= 1 {
-		return minTimeToFirstUnvisited
-	}
-
-	mstCost := AbsTime(0)
-	numUnvisited := len(unvisitedRequiredStationIDs)
-
-	if numUnvisited > 0 {
-		// --- Start Prim's Algorithm for MST on unvisitedRequiredStationIDs ---
-
-		// `key` stores the minimum weight edge to connect a station to the MST.
-		// Initialize with "infinity".
-		minEdgeWeightToMST := make(map[StationID]AbsTime)
-
-		// `inMST` tracks stations already included in the MST.
-		inMST := make(map[StationID]bool)
-
-		// `parent` can store the MST structure if needed, but for cost, not essential.
-
-		// Convert unvisitedRequiredStationIDs to a map for quick lookups
-		unvisitedSet := make(map[StationID]struct{}, numUnvisited)
-		for _, id := range unvisitedRequiredStationIDs {
-			unvisitedSet[id] = struct{}{}
-			minEdgeWeightToMST[id] = AbsTime(1<<31 - 1) // Initialize to "infinity"
-		}
-
-		// Start Prim's from the first unvisited required station
-		// (or any arbitrary one from unvisitedRequiredStationIDs)
-		startNodeMST := unvisitedRequiredStationIDs[0]
-		minEdgeWeightToMST[startNodeMST] = 0 // Cost to add the first node is 0
-
-		for range numUnvisited {
-			// Find the station `u` not yet in MST with the minimum edge weight.
-			minWeight := AbsTime(1<<31 - 1)
-			var u StationID = "" // Current station to add to MST
-
-			for _, stationID := range unvisitedRequiredStationIDs {
-				if !inMST[stationID] && minEdgeWeightToMST[stationID] < minWeight {
-					minWeight = minEdgeWeightToMST[stationID]
-					u = stationID
+		if u == "" {
+			// disconnected remainder: heavy penalty per node
+			rem := 0
+			for _, s := range nodes {
+				if !inMST[s] {
+					rem++
 				}
 			}
+			total += AbsTime(24*60) * AbsTime(rem)
+			break
+		}
+		inMST[u] = true
+		total += w
 
-			if u == "" { // Should not happen if graph is connected
-				// Could happen if remaining unvisited stations are disconnected
-				// Add a penalty for remaining disconnected nodes
-				disconnectedCount := 0
-				for _, stationID := range unvisitedRequiredStationIDs {
-					if !inMST[stationID] {
-						disconnectedCount++
-					}
-				}
-				mstCost += AbsTime(24 * 60 * disconnectedCount) // Heavy penalty
-				break
-			}
-
-			inMST[u] = true
-			if minEdgeWeightToMST[u] == AbsTime(1<<31-1) {
-				// This station is unreachable from the current MST component.
-				// This implies the graph of unvisited required stations is disconnected.
-				// Add a large penalty.
-				mstCost += AbsTime(24 * 60) // Penalty for this one node
-				continue                    // Try to connect other components if they exist
-			}
-			mstCost += minEdgeWeightToMST[u]
-
-			// Update minEdgeWeightToMST for all adjacent stations `v` of `u`
-			// "Adjacent" here means all other unvisited required stations.
-			if _, uInMinTravel := minTravelTimes[u]; !uInMinTravel {
-				// If u itself is not a source in minTravelTimes (shouldn't happen if precomputed correctly for all critical/required)
-				continue
-			}
-
-			for _, v := range unvisitedRequiredStationIDs {
-				if !inMST[v] { // If v is not yet in MST
-					if travelTime, connected := minTravelTimes[u][v]; connected {
-						if travelTime < minEdgeWeightToMST[v] {
-							minEdgeWeightToMST[v] = travelTime
-							// If using a PQ that supports DecreaseKey, update it here.
-						}
+		// relax edges u→v for all v∉MST
+		if nbrs, ok := minTravelTimes[u]; ok {
+			for _, v := range nodes {
+				if !inMST[v] {
+					if d, ok2 := nbrs[v]; ok2 && d < bestEdge[v] {
+						bestEdge[v] = d
 					}
 				}
 			}
 		}
-		// --- End Prim's Algorithm ---
 	}
-	return minTimeToFirstUnvisited + mstCost
+
+	return total
 }
 
 var heuristicCache = make(map[struct {
-	stationIdx int
-	mask       uint64
+	StationIdx int
+	TermMask   uint64
+	MandMask   uint64
 }]AbsTime)
 
-func getOrCalculateHeuristic(stationIdx int, mask uint64) AbsTime {
+func getOrCalculateHeuristic(stationIdx int, terminusMask uint64, mandatoryMask uint64) AbsTime {
 	key := struct {
-		stationIdx int
-		mask       uint64
-	}{stationIdx, mask}
+		StationIdx int
+		TermMask   uint64
+		MandMask   uint64
+	}{StationIdx: stationIdx, TermMask: terminusMask, MandMask: mandatoryMask}
 	if h, found := heuristicCache[key]; found {
 		return h
 	}
-	h := calculateHeuristic(stationIdx, mask) // Your current calculateHeuristic logic
+	h := calculateHeuristic(stationIdx, terminusMask, mandatoryMask) // Your current calculateHeuristic logic
 	heuristicCache[key] = h
 	return h
 }
