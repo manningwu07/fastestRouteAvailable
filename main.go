@@ -164,7 +164,7 @@ func findFastestRoute(
 		for _, edge := range edgesFromStart {
 			toIdx, okT := stationNameToIndex[edge.ToStation]
 			if !okT {
-				log.Printf("Warning: Dest station %s for edge from %s not in index. Skipping.", edge.ToStation, edge.FromStation)
+				log.Printf("Warning: Best station %s for edge from %s not in index. Skipping.", edge.ToStation, edge.FromStation)
 				continue
 			}
 
@@ -243,9 +243,10 @@ func findFastestRoute(
 		// time-bucket for memo
 		tb := int(cur.CurrentTime%(24*60)) / 10
 		key := MemoKey{
-			StationIdx:   cur.CurrentStationIdx,
-			TerminusMask: cur.TerminusMask,
-			TimeRange:    tb,
+			StationIdx:    cur.CurrentStationIdx,
+			TerminusMask:  cur.TerminusMask,
+			MandatoryMask: cur.MandatoryMask,
+			TimeRange:     tb,
 		}
 		if mv, ok := memo[key]; ok {
 			if g >= mv.MinDurationSoFar {
@@ -258,7 +259,7 @@ func findFastestRoute(
 		if cur.TerminusMask == compactTargetMask &&
 			cur.MandatoryMask == mandatoryTargetMask {
 			currentStationName := allStationNames[cur.CurrentStationIdx]
-			if isTerminusStationMap[currentStationName] { // NEW: Must end at a terminus station
+			if isTerminusStationMap[currentStationName] { 
 				if g < bestOverallDuration {
 					bestOverallDuration = g
 					bestFinalPathSegment = cur.CurrentPathSegment
@@ -469,18 +470,9 @@ func main() {
 			}
 		}
 	}
-	useOriginalAStar := true // Set to true to run the old one
-	use2Opt := false
-
-	if useOriginalAStar {
-		start := time.Now()
-		findFastestRoute(terminusStations, mandatoryPassThroughStations, startStationID)
-		log.Printf("Elapsed time: %s", time.Since(start))
-	} else if use2Opt {
-		start := time.Now()
-		findFastestRouteWith2Opt(terminusStations, mandatoryPassThroughStations, startStationID, 100, 500)
-		log.Printf("Elapsed time: %s", time.Since(start))
-	}
+	start := time.Now()
+	findFastestRoute(terminusStations, mandatoryPassThroughStations, startStationID)
+	log.Printf("Elapsed time: %s", time.Since(start))
 
 }
 

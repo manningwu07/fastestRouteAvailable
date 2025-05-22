@@ -6,13 +6,12 @@ import (
 
 // Beam Search (Take top optimial and prune the rest; trades accuracy for speed + memory/time usage)
 var useBeam bool = true
-
 // var useBeam bool = false
 
 const (
-	maxBeamWidth   = 10000
-	pruneThreshold = 25000
-	pruneEveryPops = 1000
+	maxBeamWidth   = 250000
+	pruneThreshold = 500000
+	pruneEveryPops = 100
 )
 
 // A* Optimization
@@ -78,21 +77,20 @@ func calculateHeuristic(
 	curID := allStationNames[currentStationGlobalIdx]
 
 	// unvisited termini
-	for bit := 0; bit < numCompactBits; bit++ {
+	for bit := range numCompactBits {
 		if (terminusMask & (1 << uint(bit))) == 0 {
 			gi := requiredGlobalIndicesList[bit]
 			reqIDs = append(reqIDs, allStationNames[gi])
 		}
 	}
 	// unvisited mandatory
-	for bit := 0; bit < len(mandatoryGlobalIndicesList); bit++ {
+	for bit := range mandatoryGlobalIndicesList {
 		if (mandatoryMask & (1 << uint(bit))) == 0 {
 			gi := mandatoryGlobalIndicesList[bit]
 			reqIDs = append(reqIDs, allStationNames[gi])
 		}
 	}
 	if len(reqIDs) == 0 {
-		// nothing left to force
 		return 0
 	}
 
@@ -111,7 +109,7 @@ func calculateHeuristic(
 	bestEdge[curID] = 0
 
 	total := AbsTime(0)
-	for i := 0; i < len(nodes); i++ {
+	for range nodes {
 		// pick the cheapest next node u
 		u, w := StationID(""), inf
 		for _, s := range nodes {
